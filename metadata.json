@@ -1,0 +1,8 @@
+{
+  "name": "NSS SCSE KIIT University — Audience Voting Platform",
+  "description": "Real-time participant scoring and audience voting platform for National Service Scheme (NSS), School of Computer Science Engineering (SCSE), KIIT University.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,228 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Authenticated user profile with server-assigned role and optional judge approval.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "role": { "type": "string", "enum": ["JUDGE", "AUDIENCE", "PARTICIPANT"] },
+        "email": { "type": "string", "maxLength": 254 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 512 },
+        "rollNumber": { "type": "string", "maxLength": 64 },
+        "judgeVerified": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "IdentityClaim": {
+      "title": "IdentityClaim",
+      "description": "Server-only transactional lock preventing one normalized email from claiming two roles.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "role": { "type": "string", "enum": ["JUDGE", "AUDIENCE", "PARTICIPANT"] },
+        "emailHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "claimedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "emailHash", "claimedAt"]
+    },
+    "EventConfig": {
+      "title": "EventConfig",
+      "description": "Server-controlled event configuration including 80/20 weights and 90-second duration.",
+      "type": "object",
+      "properties": {
+        "eventName": { "type": "string", "maxLength": 200 },
+        "isOpen": { "type": "boolean" },
+        "audienceVotingEnabled": { "type": "boolean" },
+        "votingDurationSeconds": { "type": "integer" },
+        "judgeWeight": { "type": "number" },
+        "audienceWeight": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventName", "isOpen", "audienceVotingEnabled", "votingDurationSeconds", "judgeWeight", "audienceWeight"]
+    },
+    "Performance": {
+      "title": "Performance",
+      "description": "Server-managed individual participant performance record and internal aggregates.",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string", "maxLength": 64 },
+        "participantUid": { "type": "string", "maxLength": 128 },
+        "participantName": { "type": "string", "maxLength": 120 },
+        "rollNumber": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["REGISTERED", "IN_PROGRESS", "COMPLETED"] },
+        "audienceSessionId": { "type": "string", "maxLength": 128 },
+        "judgeScoreCount": { "type": "integer" },
+        "judgeAverage": { "type": "number" },
+        "audienceVoteCount": { "type": "integer" },
+        "audienceAverage": { "type": "number" },
+        "finalScore": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "completedAt": { "type": "string", "format": "date-time" },
+        "publishedAt": { "type": "string", "format": "date-time" },
+        "completedByUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["eventId", "participantUid", "participantName", "rollNumber", "status", "createdAt"]
+    },
+    "JudgeScore": {
+      "title": "JudgeScore",
+      "description": "Single verified judge score (1..10) per judge per performance.",
+      "type": "object",
+      "properties": {
+        "judgeUid": { "type": "string", "maxLength": 128 },
+        "score": { "type": "integer" },
+        "submittedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["judgeUid", "score", "submittedAt", "updatedAt"]
+    },
+    "AudienceVote": {
+      "title": "AudienceVote",
+      "description": "Unique audience vote (1..10) keyed by audienceUid per performance.",
+      "type": "object",
+      "properties": {
+        "audienceUid": { "type": "string", "maxLength": 128 },
+        "score": { "type": "integer" },
+        "votingSessionId": { "type": "string", "maxLength": 128 },
+        "submittedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["audienceUid", "score", "votingSessionId", "submittedAt"]
+    },
+    "AudienceVoteShard": {
+      "title": "AudienceVoteShard",
+      "description": "Distributed counter shard (0..31) for contention-free concurrent audience voting.",
+      "type": "object",
+      "properties": {
+        "count": { "type": "integer" },
+        "sum": { "type": "integer" }
+      },
+      "required": ["count", "sum"]
+    },
+    "VotingSession": {
+      "title": "VotingSession",
+      "description": "Server-authoritative 90-second audience voting window for one participant performance.",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string", "maxLength": 64 },
+        "performanceId": { "type": "string", "maxLength": 128 },
+        "participantUid": { "type": "string", "maxLength": 128 },
+        "participantName": { "type": "string", "maxLength": 120 },
+        "rollNumber": { "type": "string", "maxLength": 64 },
+        "startedByUid": { "type": "string", "maxLength": 128 },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "endsAt": { "type": "string", "format": "date-time" },
+        "status": { "type": "string", "enum": ["ACTIVE", "CLOSED"] },
+        "closedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventId", "performanceId", "participantUid", "participantName", "rollNumber", "startedByUid", "startedAt", "endsAt", "status", "createdAt"]
+    },
+    "EventStateCurrent": {
+      "title": "EventStateCurrent",
+      "description": "Single real-time broadcast document watched via onSnapshot by Audience and Judge panels.",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string", "maxLength": 64 },
+        "activeSessionId": { "type": "string", "maxLength": 128 },
+        "performanceId": { "type": "string", "maxLength": 128 },
+        "participantUid": { "type": "string", "maxLength": 128 },
+        "participantName": { "type": "string", "maxLength": 120 },
+        "rollNumber": { "type": "string", "maxLength": 64 },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "endsAt": { "type": "string", "format": "date-time" },
+        "version": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventId", "version", "updatedAt"]
+    },
+    "PublicParticipant": {
+      "title": "PublicParticipant",
+      "description": "Safe public projection of registered participants without email or role fields.",
+      "type": "object",
+      "properties": {
+        "participantUid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "rollNumber": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["participantUid", "displayName", "rollNumber"]
+    },
+    "PublicLeaderboardEntry": {
+      "title": "PublicLeaderboardEntry",
+      "description": "Safe public leaderboard projection containing only displayName, rollNumber, and finalScore.",
+      "type": "object",
+      "properties": {
+        "displayName": { "type": "string", "maxLength": 120 },
+        "rollNumber": { "type": "string", "maxLength": 64 },
+        "finalScore": { "type": "number" }
+      },
+      "required": ["displayName", "rollNumber", "finalScore"]
+    },
+    "AdminConfig": {
+      "title": "AdminConfig",
+      "description": "Server-only salted scrypt hash of first-run admin secret fallback when ADMIN_SECRET env var is unset.",
+      "type": "object",
+      "properties": {
+        "saltHex": { "type": "string" },
+        "hashHex": { "type": "string" },
+        "createdAtMs": { "type": "integer" },
+        "updatedAtMs": { "type": "integer" }
+      },
+      "required": ["saltHex", "hashHex", "createdAtMs", "updatedAtMs"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Private user profile; owner-read only, server-written."
+    },
+    "/identityClaims/{emailHash}": {
+      "schema": { "$ref": "#/entities/IdentityClaim" },
+      "description": "Server-only email-to-role lock."
+    },
+    "/eventConfig/{eventId}": {
+      "schema": { "$ref": "#/entities/EventConfig" },
+      "description": "Server-only event weights and voting configuration."
+    },
+    "/performances/{performanceId}": {
+      "schema": { "$ref": "#/entities/Performance" },
+      "description": "Server-only performance record and internal aggregates."
+    },
+    "/performances/{performanceId}/judgeScores/{judgeUid}": {
+      "schema": { "$ref": "#/entities/JudgeScore" },
+      "description": "Server-only individual judge scores."
+    },
+    "/performances/{performanceId}/audienceVotes/{audienceUid}": {
+      "schema": { "$ref": "#/entities/AudienceVote" },
+      "description": "Server-only unique audience votes."
+    },
+    "/performances/{performanceId}/audienceVoteShards/{shardId}": {
+      "schema": { "$ref": "#/entities/AudienceVoteShard" },
+      "description": "Server-only distributed audience vote counters."
+    },
+    "/votingSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/VotingSession" },
+      "description": "Server-only voting session audit log."
+    },
+    "/eventState/{stateId}": {
+      "schema": { "$ref": "#/entities/EventStateCurrent" },
+      "description": "Real-time live voting session broadcast (eventState/current)."
+    },
+    "/publicParticipants/{participantUid}": {
+      "schema": { "$ref": "#/entities/PublicParticipant" },
+      "description": "Safe participant name and roll number projection."
+    },
+    "/publicLeaderboard/{participantUid}": {
+      "schema": { "$ref": "#/entities/PublicLeaderboardEntry" },
+      "description": "Safe public leaderboard projection (rollNumber, displayName, finalScore only)."
+    },
+    "/adminConfig/{docId}": {
+      "schema": { "$ref": "#/entities/AdminConfig" },
+      "description": "Server-only admin secret hash configuration."
+    }
+  }
+}
