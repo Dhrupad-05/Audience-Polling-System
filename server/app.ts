@@ -11,6 +11,7 @@ import {
 } from '../src/shared/validation';
 import { signAdminSessionToken, verifyAdminSessionToken } from './cryptoUtils';
 import { createRateLimiter } from './rateLimit';
+import { LeaseUnavailableError } from './concurrency';
 import {
   AppError,
   type VerifiedTokenIdentity,
@@ -423,6 +424,16 @@ export function createApiRouter(deps: {
         message: err.message,
         requestId,
         ...(err.details ? { details: err.details } : {}),
+      });
+      return;
+    }
+
+    if (err instanceof LeaseUnavailableError) {
+      sendError(res, 409, {
+        code: 'CONCURRENCY_CONFLICT',
+        message: 'This operation is busy because another update is being committed. Please retry.',
+        requestId,
+        details: { retryAfterMs: err.retryAfterMs },
       });
       return;
     }

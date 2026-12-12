@@ -98,5 +98,10 @@ service cloud.firestore {
     match /adminConfig/{docId} {
       allow read, write: if false;
     }
+
+    // 12. Distributed concurrency leases: backend-only, time-bounded lock records
+    match /concurrencyLocks/{lockId} {
+      allow read, write: if false;
+    }
   }
 }

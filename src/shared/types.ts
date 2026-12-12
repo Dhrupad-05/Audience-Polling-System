@@ -27,6 +27,7 @@ export type ApiErrorCode =
   | 'VOTING_STILL_ACTIVE'
   | 'EVENT_CLOSED'
   | 'RATE_LIMITED'
+  | 'CONCURRENCY_CONFLICT'
   | 'INTERNAL_ERROR';
 
 export interface ApiErrorBody {

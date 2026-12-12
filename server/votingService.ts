@@ -53,6 +53,7 @@ import {
   timingSafeEqualStrings,
   verifyScryptSecret,
 } from './cryptoUtils';
+import type { LeaseOptions } from './concurrency';
 
 export const DEFAULT_EVENT_ID = 'nss-scse-kiit-2026';
 export const DEFAULT_EVENT_NAME =
@@ -202,8 +203,16 @@ export interface TransactionContext {
   setPublicLeaderboardEntry(entry: StoredPublicLeaderboardEntry): Promise<void>;
 }
 
+export interface TransactionOptions extends LeaseOptions {
+  lockKeys?: string[];
+}
+
 export interface DataStore {
-  runTransaction<T>(fn: (tx: TransactionContext) => Promise<T>): Promise<T>;
+  runTransaction<T>(
+    fn: (tx: TransactionContext) => Promise<T>,
+    options?: TransactionOptions,
+  ): Promise<T>;
+  runExclusive<T>(lockKeys: string[], fn: () => Promise<T>, options?: LeaseOptions): Promise<T>;
   getUser(uid: string): Promise<UserProfile | null>;
   listJudges(): Promise<UserProfile[]>;
   getAdminSecretConfig(): Promise<StoredAdminSecretConfig | null>;
@@ -419,6 +428,13 @@ export class VotingService {
       }
 
       return newUser;
+    }, {
+      lockKeys: [
+        `user:${identity.uid}`,
+        `identity:${emailHash}`,
+        `event-config:${DEFAULT_EVENT_ID}`,
+        'event-state:current',
+      ],
     });
 
     if (profile.role === 'JUDGE') {
@@ -637,7 +653,7 @@ export class VotingService {
         status: nextStatus,
         updatedAtMs: nowMs,
       };
-    });
+    }, { lockKeys: [`performance:${performanceId}`] });
   }
 
   async getAdminPerformances(): Promise<AdminPerformancesResponse> {
@@ -872,6 +888,8 @@ export class VotingService {
         endsAtMs,
         serverNowMs: nowMs,
       };
+    }, {
+      lockKeys: [`performance:${performanceId}`, 'event-state:current'],
     });
   }
 
@@ -1059,6 +1077,8 @@ export class VotingService {
         finalScore: calculated.finalScore,
         alreadyCompleted: false,
       };
+    }, {
+      lockKeys: [`performance:${performanceId}`, 'event-state:current'],
     });
   }
 
@@ -1196,6 +1216,8 @@ export class VotingService {
         accepted: true,
         submittedAtMs: nowMs,
       };
+    }, {
+      lockKeys: [`vote-shard:${sessionId}:${getShardId(audienceUid)}`],
     });
   }
 
@@ -1295,7 +1317,7 @@ export class VotingService {
         createdAtMs: nowMs,
         updatedAtMs: nowMs,
       });
-    });
+    }, { lockKeys: ['admin-secret'] });
   }
 
   async verifyAdminSecret(secret: string, envAdminSecret?: string): Promise<void> {
@@ -1356,7 +1378,7 @@ export class VotingService {
       };
       await tx.setUser(nextUser);
       return nextUser;
-    });
+    }, { lockKeys: [`user:${judgeUid}`] });
 
     return {
       judge: {
@@ -1370,7 +1392,11 @@ export class VotingService {
   }
 
   async deleteAllDataByAdmin(): Promise<AdminDeleteAllDataResponse> {
-    const result = await this.store.deleteAllData();
+    const result = await this.store.runExclusive(
+      ['maintenance:data-wipe'],
+      () => this.store.deleteAllData(),
+      { leaseMs: 5 * 60 * 1000, maxWaitMs: 10_000 },
+    );
     return {
       deletedDocuments: result.deletedDocuments,
       deletedCollections: result.deletedCollections,

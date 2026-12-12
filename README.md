@@ -6,6 +6,7 @@ Full-stack real-time scoring and 3-minute audience voting platform built for **N
 
 - **Frontend (`/`)**: React + TypeScript + Tailwind CSS + Firebase Web SDK (Google Sign-In & Firestore `onSnapshot` listeners) + client-side LRU cache with TTL (`src/utils/lruCache.ts`).
 - **Backend (`/api/*`)**: Express + TypeScript (`server.ts`) verifying Firebase ID tokens and executing atomic Firestore transactions via `firebase-admin`.
+- **Concurrency control**: Hot write paths use deterministic, distributed Firestore lease locks around serializable transactions. Locks are acquired in sorted order (two-phase locking), expire after 30 seconds if a server dies, and are swept every 15 seconds. Audience votes lock only their deterministic vote shard, while judge/lifecycle operations lock the participant performance and shared event-state resource.
 - **Scoring Formula**: `Final Score = (0.80 × Judge Average) + (0.20 × Audience Average)` (with missing judge marks excluded and zero audience votes or skipped poll yielding `audienceAverage = 0`).
 
 ## Routes
@@ -54,11 +55,15 @@ Auto-created on first registration with:
 Run all unit, rules, and API integration tests:
 
 ```bash
-npx --yes tsx --test src/shared/validation.test.ts src/shared/scoring.test.ts src/shared/session.test.ts src/utils/lruCache.test.ts firestore.rules.test.ts tests/votingIntegration.test.ts
+npx --yes tsx --test src/shared/validation.test.ts src/shared/scoring.test.ts src/shared/session.test.ts src/utils/lruCache.test.ts firestore.rules.test.ts server/concurrency.test.ts tests/concurrencyIntegration.test.ts tests/votingIntegration.test.ts
 npx eslint firestore.rules
 npm run lint
 npm run build
 ```
+
+### Concurrency protocol
+
+Every mutation follows the same sequence: validate/authenticate, acquire all required resource leases in a deterministic order, execute the existing Firestore transaction with all reads before writes, commit, then release the leases. Firestore optimistic transaction retries remain the final serialization guard if a vote on another shard races with finalization. A busy lease returns `409 CONCURRENCY_CONFLICT`; clients may safely retry the request. Lease expiry and the server-side sweeper prevent abandoned locks from becoming permanent.
 
 ### Multi-Session 3-Minute Timer Verification
 

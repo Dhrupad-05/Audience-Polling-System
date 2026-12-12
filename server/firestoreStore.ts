@@ -12,7 +12,14 @@ import type {
   StoredVoteShard,
   StoredVotingSession,
   TransactionContext,
+  TransactionOptions,
 } from './votingService';
+import {
+  LeaseCoordinator,
+  LeaseUnavailableError,
+  type LeaseBackend,
+  type LeaseOptions,
+} from './concurrency';
 
 function tsToMs(val: unknown): number {
   if (val instanceof Timestamp) return val.toMillis();
@@ -398,17 +405,122 @@ class FirestoreTransactionContext implements TransactionContext {
 }
 
 export class FirestoreDataStore implements DataStore {
-  constructor(private readonly db: Firestore) {}
+  private readonly leaseCoordinator: LeaseCoordinator;
+  private readonly lockSweepTimer: ReturnType<typeof setInterval>;
+  private lockSweepRunning = false;
+
+  constructor(private readonly db: Firestore) {
+    const backend: LeaseBackend = {
+      acquireOnce: (ownerId, lockKeys, nowMs, leaseMs) =>
+        this.acquireLocksOnce(ownerId, lockKeys, nowMs, leaseMs),
+      release: (ownerId, lockKeys) => this.releaseLocks(ownerId, lockKeys),
+    };
+    this.leaseCoordinator = new LeaseCoordinator(backend);
+    this.lockSweepTimer = setInterval(() => {
+      void this.sweepExpiredLocks();
+    }, 15_000);
+    (this.lockSweepTimer as unknown as { unref?: () => void }).unref?.();
+  }
 
   nowMs(): number {
     return Date.now();
   }
 
-  async runTransaction<T>(fn: (tx: TransactionContext) => Promise<T>): Promise<T> {
-    return this.db.runTransaction(async (tx) => {
-      const ctx = new FirestoreTransactionContext(this.db, tx);
-      return fn(ctx);
+  async runTransaction<T>(
+    fn: (tx: TransactionContext) => Promise<T>,
+    options: TransactionOptions = {},
+  ): Promise<T> {
+    return this.leaseCoordinator.withLeases(
+      options.lockKeys ?? [],
+      () =>
+        this.db.runTransaction(async (tx) => {
+          const ctx = new FirestoreTransactionContext(this.db, tx);
+          return fn(ctx);
+        }),
+      options,
+    );
+  }
+
+  async runExclusive<T>(
+    lockKeys: string[],
+    fn: () => Promise<T>,
+    options?: LeaseOptions,
+  ): Promise<T> {
+    return this.leaseCoordinator.withLeases(lockKeys, fn, options);
+  }
+
+  private lockRef(lockKey: string) {
+    return this.db.collection('concurrencyLocks').doc(encodeURIComponent(lockKey));
+  }
+
+  private async acquireLocksOnce(
+    ownerId: string,
+    lockKeys: string[],
+    nowMs: number,
+    leaseMs: number,
+  ): Promise<void> {
+    await this.db.runTransaction(async (tx) => {
+      const refs = lockKeys.map((key) => this.lockRef(key));
+      const snapshots = await Promise.all(refs.map((ref) => tx.get(ref)));
+      const blocked = snapshots.find((snapshot) => {
+        if (!snapshot.exists) return false;
+        const expiresAt = snapshot.data()?.expiresAt;
+        const expiresAtMs = expiresAt instanceof Timestamp ? expiresAt.toMillis() : Number(expiresAt);
+        return Number.isFinite(expiresAtMs) && expiresAtMs > nowMs && snapshot.data()?.ownerId !== ownerId;
+      });
+      if (blocked) {
+        const expiresAt = blocked.data()?.expiresAt;
+        const expiresAtMs = expiresAt instanceof Timestamp ? expiresAt.toMillis() : nowMs + 100;
+        throw new LeaseUnavailableError(lockKeys, Math.max(1, expiresAtMs - nowMs));
+      }
+
+      for (let index = 0; index < refs.length; index += 1) {
+        tx.set(refs[index], {
+          resource: lockKeys[index],
+          ownerId,
+          acquiredAt: Timestamp.fromMillis(nowMs),
+          expiresAt: Timestamp.fromMillis(nowMs + leaseMs),
+        });
+      }
     });
+  }
+
+  private async releaseLocks(ownerId: string, lockKeys: string[]): Promise<void> {
+    await this.db.runTransaction(async (tx) => {
+      const refs = lockKeys.map((key) => this.lockRef(key));
+      const snapshots = await Promise.all(refs.map((ref) => tx.get(ref)));
+      snapshots.forEach((snapshot, index) => {
+        if (snapshot.exists && snapshot.data()?.ownerId === ownerId) tx.delete(refs[index]);
+      });
+    });
+  }
+
+  private async sweepExpiredLocks(): Promise<void> {
+    if (this.lockSweepRunning) return;
+    this.lockSweepRunning = true;
+    try {
+      const nowMs = Date.now();
+      const snapshot = await this.db
+        .collection('concurrencyLocks')
+        .where('expiresAt', '<=', Timestamp.fromMillis(nowMs))
+        .limit(100)
+        .get();
+      await Promise.all(
+        snapshot.docs.map(async (doc) => {
+          await this.db.runTransaction(async (tx) => {
+            const current = await tx.get(doc.ref);
+            if (!current.exists) return;
+            const expiresAt = current.data()?.expiresAt;
+            const expiresAtMs = expiresAt instanceof Timestamp ? expiresAt.toMillis() : Number(expiresAt);
+            if (Number.isFinite(expiresAtMs) && expiresAtMs <= Date.now()) tx.delete(doc.ref);
+          });
+        }),
+      );
+    } catch {
+      // Cleanup is best-effort. Any future acquirer also reclaims expired leases.
+    } finally {
+      this.lockSweepRunning = false;
+    }
   }
 
   async getUser(uid: string): Promise<UserProfile | null> {
@@ -609,6 +721,10 @@ export class FirestoreDataStore implements DataStore {
     const allRefsToDelete: FirebaseFirestore.DocumentReference[] = [];
 
     for (const [collectionId, colRef] of rootCollectionMap.entries()) {
+      // Lease documents are intentionally preserved while a maintenance lease is held;
+      // deleting them would open a race with in-flight writers. Expired leases are
+      // reclaimed by the scheduler instead.
+      if (collectionId === 'concurrencyLocks') continue;
       const startLen = allRefsToDelete.length;
       await collectRefsInCollection(colRef, allRefsToDelete);
       if (allRefsToDelete.length > startLen) {

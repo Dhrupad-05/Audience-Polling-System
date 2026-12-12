@@ -21,3 +21,11 @@
 10. Client attempts to overwrite `eventState/current` to extend `endsAt` or spoof `participantUid`.
 11. Client attempts to write directly to `publicLeaderboard/{uid}` with a fabricated score.
 12. Unauthenticated or unverified-email client attempts to read `eventState/current` or `publicParticipants`.
+
+## 3. Concurrency and Recovery Protocol
+
+1. All backend mutations use Firestore serializable transactions; every transaction completes its reads before issuing writes.
+2. Hot resources use distributed leases in `concurrencyLocks/{encodedResource}`. Required locks are acquired in sorted order, held through commit, and released afterward (strict two-phase locking).
+3. Leases have a bounded lifetime (30 seconds by default). A 15-second backend scheduler reclaims expired records, and any future acquirer can reclaim an expired record immediately if a process crashes.
+4. Judge/lifecycle writes lock the participant performance and shared event-state resource. Audience writes lock only the participant/session vote shard, preserving throughput while Firestore transaction conflict retries protect finalization against a racing vote.
+5. A lock contention timeout returns a retryable `409 CONCURRENCY_CONFLICT`; it never partially commits a score, vote, count, or leaderboard update.

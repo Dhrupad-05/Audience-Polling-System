@@ -1,4 +1,5 @@
 import type { EventConfigSummary, EventStateCurrent, UserProfile } from '../src/shared/types';
+import type { EventConfigSummary, EventStateCurrent, UserProfile } from '../src/shared/types';
 import type {
   DataStore,
   StoredAdminSecretConfig,
@@ -11,7 +12,14 @@ import type {
   StoredVoteShard,
   StoredVotingSession,
   TransactionContext,
+  TransactionOptions,
 } from '../server/votingService';
+import {
+  LeaseCoordinator,
+  LeaseUnavailableError,
+  type LeaseBackend,
+  type LeaseOptions,
+} from '../server/concurrency';
 
 function clone<T>(val: T): T {
   return structuredClone(val);
@@ -37,6 +45,30 @@ export class MemoryDataStore implements DataStore {
   public adminSecretConfig: StoredAdminSecretConfig | null = null;
 
   private txQueue: Promise<unknown> = Promise.resolve();
+  private readonly locks = new Map<string, { ownerId: string; expiresAtMs: number }>();
+  private readonly leaseCoordinator: LeaseCoordinator;
+
+  constructor() {
+    const backend: LeaseBackend = {
+      acquireOnce: async (ownerId, lockKeys, nowMs, leaseMs) => {
+        for (const key of lockKeys) {
+          const existing = this.locks.get(key);
+          if (existing && existing.expiresAtMs > nowMs && existing.ownerId !== ownerId) {
+            throw new LeaseUnavailableError(lockKeys, Math.max(1, existing.expiresAtMs - nowMs));
+          }
+        }
+        for (const key of lockKeys) {
+          this.locks.set(key, { ownerId, expiresAtMs: nowMs + leaseMs });
+        }
+      },
+      release: async (ownerId, lockKeys) => {
+        for (const key of lockKeys) {
+          if (this.locks.get(key)?.ownerId === ownerId) this.locks.delete(key);
+        }
+      },
+    };
+    this.leaseCoordinator = new LeaseCoordinator(backend, () => this.currentNowMs);
+  }
 
   nowMs(): number {
     return this.currentNowMs;
@@ -50,7 +82,13 @@ export class MemoryDataStore implements DataStore {
     this.currentNowMs = ms;
   }
 
-  async runTransaction<T>(fn: (tx: TransactionContext) => Promise<T>): Promise<T> {
+  async runTransaction<T>(
+    fn: (tx: TransactionContext) => Promise<T>,
+    options: TransactionOptions = {},
+  ): Promise<T> {
+    return this.leaseCoordinator.withLeases(
+      options.lockKeys ?? [],
+      async () => {
     // Serialize transactions with snapshot staging so concurrent Promise.all requests
     // experience true atomic read-modify-write semantics.
     const next = this.txQueue.then(async () => {
@@ -218,8 +256,19 @@ export class MemoryDataStore implements DataStore {
       return result;
     });
 
-    this.txQueue = next.catch(() => undefined);
-    return next;
+        this.txQueue = next.catch(() => undefined);
+        return next;
+      },
+      options,
+    );
+  }
+
+  async runExclusive<T>(
+    lockKeys: string[],
+    fn: () => Promise<T>,
+    options?: LeaseOptions,
+  ): Promise<T> {
+    return this.leaseCoordinator.withLeases(lockKeys, fn, options);
   }
 
   async getUser(uid: string): Promise<UserProfile | null> {
