@@ -127,7 +127,7 @@ export function AudiencePage() {
         <GoogleSignInGate
           targetRole="AUDIENCE"
           title="Audience Panel"
-          subtitle="Sign in with your institutional KIIT Google account to participate in live 90-second audience voting."
+          subtitle="Sign in with your institutional KIIT Google account to participate in live 3-minute audience voting."
           domainNote="Audience registration requires a verified email ending strictly in @kiit.ac.in."
         />
       </main>
@@ -194,7 +194,7 @@ export function AudiencePage() {
           <div>
             <p className="font-display font-bold text-sm sm:text-base">{notification}</p>
             <p className="text-xs text-white/80 mt-0.5">
-              Submit your 1–10 rating before the shared 90-second timer expires.
+              Submit your 1–10 rating before the shared 3-minute timer expires.
             </p>
           </div>
         </div>
@@ -235,8 +235,8 @@ export function AudiencePage() {
             Waiting for the next performance
           </h2>
           <p className="text-sm text-[#6E6E73] max-w-md mx-auto leading-relaxed">
-            Keep this panel open. As soon as a Judge starts voting for a participant, you will
-            receive an instant alert and the 90-second rating pad will appear automatically.
+            Keep this panel open. As soon as audience voting starts for a participant, you will
+            receive an instant alert and the 3-minute rating pad will appear automatically.
           </p>
         </section>
       ) : (

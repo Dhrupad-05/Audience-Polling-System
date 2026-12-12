@@ -6,13 +6,11 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
-  Clock,
   Copy,
   Gavel,
   RefreshCw,
   Search,
   ShieldAlert,
-  Vote,
   X,
 } from 'lucide-react';
 import { GoogleSignInGate } from '../components/GoogleSignInGate';
@@ -20,11 +18,9 @@ import { SharedCountdown } from '../components/SharedCountdown';
 import { useAuth } from '../contexts/AuthContext';
 import {
   ApiClientError,
-  completePerformance,
   fetchJudgeRoster,
   getEstimatedServerNowMs,
   invalidateSessionCaches,
-  startAudienceVoting,
   submitJudgeScore,
 } from '../lib/apiClient';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
@@ -57,13 +53,10 @@ export function JudgePage() {
   const [currentPage, setCurrentPage] = useState(1);
   const [copiedUid, setCopiedUid] = useState(false);
 
-  // Score & complete confirmation modal state
+  // Score modal state
   const [scoringTarget, setScoringTarget] = useState<JudgeRosterParticipant | null>(null);
-  const [confirmCompleteTarget, setConfirmCompleteTarget] = useState<JudgeRosterParticipant | null>(
-    null,
-  );
   const [selectedMark, setSelectedMark] = useState<number>(8);
-  const [submittingActionId, setSubmittingActionId] = useState<string | null>(null);
+  const [savingScore, setSavingScore] = useState(false);
 
   const isApprovedJudge =
     me?.registered && me.profile?.role === 'JUDGE' && me.profile.judgeVerified === true;
@@ -86,14 +79,6 @@ export function JudgePage() {
               type: 'info',
               text: `Scores for ${updated.name} (${updated.rollNumber}) were locked and published.`,
             });
-            return null;
-          }
-          return updated ?? curr;
-        });
-        setConfirmCompleteTarget((curr) => {
-          if (!curr) return null;
-          const updated = data.participants.find((p) => p.performanceId === curr.performanceId);
-          if (updated?.status === 'COMPLETED') {
             return null;
           }
           return updated ?? curr;
@@ -148,7 +133,7 @@ export function JudgePage() {
     return unsub;
   }, [authReady, firebaseUser, me?.profile?.role, me?.profile?.judgeVerified, refreshMe]);
 
-  // Real-time listener on eventState/current for approved Judges
+  // Real-time listener on eventState/current so Judges see live voting & Admin locks automatically
   useEffect(() => {
     if (!authReady || !firebaseUser || !isApprovedJudge) return;
     const stateRef = doc(db, 'eventState', 'current');
@@ -284,7 +269,7 @@ export function JudgePage() {
     if (row.status === 'COMPLETED') {
       showToast(
         'info',
-        `All scoring and voting are already done for ${row.name} (${row.rollNumber}).`,
+        `Scoring is already finalized and locked for ${row.name} (${row.rollNumber}).`,
       );
       return;
     }
@@ -294,7 +279,7 @@ export function JudgePage() {
 
   const handleSaveScore = async () => {
     if (!scoringTarget) return;
-    setSubmittingActionId(`score:${scoringTarget.performanceId}`);
+    setSavingScore(true);
     try {
       await submitJudgeScore(scoringTarget.performanceId, selectedMark);
       showToast(
@@ -308,81 +293,7 @@ export function JudgePage() {
         err instanceof ApiClientError ? err.message : 'Unable to save score. Please try again.';
       showToast('error', msg);
     } finally {
-      setSubmittingActionId(null);
-    }
-  };
-
-  const handleStartVote = async (row: JudgeRosterParticipant) => {
-    if (row.status === 'COMPLETED') {
-      showToast(
-        'info',
-        `All scoring and voting are already done for ${row.name} (${row.rollNumber}).`,
-      );
-      return;
-    }
-    if (row.audienceSessionState === 'USED') {
-      showToast(
-        'info',
-        `Audience voting has already been completed for ${row.name} (${row.rollNumber}).`,
-      );
-      return;
-    }
-    if (row.audienceSessionState === 'ACTIVE') {
-      showToast('info', `Audience voting is currently active for ${row.name}.`);
-      return;
-    }
-    if (roster && !roster.eventConfig.audienceVotingEnabled) {
-      showToast('info', 'Audience voting is currently disabled in event settings.');
-      return;
-    }
-
-    setSubmittingActionId(`vote:${row.performanceId}`);
-    try {
-      const res = await startAudienceVoting(row.performanceId);
-      showToast(
-        'success',
-        `90-second audience voting started for ${res.participantName} (${res.rollNumber}).`,
-      );
-      await loadRoster(true);
-    } catch (err) {
-      const msg =
-        err instanceof ApiClientError
-          ? err.message
-          : 'Could not start audience voting. Please retry.';
-      showToast('error', msg);
-    } finally {
-      setSubmittingActionId(null);
-    }
-  };
-
-  const handleOpenCompleteConfirm = (row: JudgeRosterParticipant) => {
-    if (row.status === 'COMPLETED' || !row.canComplete) {
-      return;
-    }
-    setConfirmCompleteTarget(row);
-  };
-
-  const handleConfirmComplete = async () => {
-    const row = confirmCompleteTarget;
-    if (!row || row.status === 'COMPLETED' || !row.canComplete) return;
-
-    setSubmittingActionId(`complete:${row.performanceId}`);
-    try {
-      const res = await completePerformance(row.performanceId);
-      setConfirmCompleteTarget(null);
-      showToast(
-        'success',
-        `Result published for ${row.name} (${row.rollNumber}): ${formatScoreTwoDecimals(res.finalScore)} / 10. Scores locked & voting disabled.`,
-      );
-      await loadRoster(true);
-    } catch (err) {
-      const msg =
-        err instanceof ApiClientError
-          ? err.message
-          : 'Could not finalize performance. Please retry.';
-      showToast('error', msg);
-    } finally {
-      setSubmittingActionId(null);
+      setSavingScore(false);
     }
   };
 
@@ -418,12 +329,12 @@ export function JudgePage() {
         </button>
       </div>
 
-      {/* Live Voting Banner */}
+      {/* Live Voting Banner (read-only status for Judges) */}
       {activeSessionLive && activeSession && activeSession.endsAtMs && (
         <div className="bg-white border border-[#D92B2B]/30 rounded-2xl p-4 sm:p-5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <p className="text-xs font-semibold text-[#D92B2B] mb-0.5">
-              Live 90-Second Audience Voting Active
+              Live 3-Minute Audience Voting Active
             </p>
             <p className="text-base font-bold text-[#1D1D1F]">
               {activeSession.participantName}{' '}
@@ -506,12 +417,8 @@ export function JudgePage() {
               {filteredParticipants.length}{' '}
               {filteredParticipants.length === 1 ? 'participant' : 'participants'}
             </span>
-            {roster && !roster.eventConfig.audienceVotingEnabled && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="text-amber-700 font-medium">Audience voting disabled</span>
-              </>
-            )}
+            <span aria-hidden="true">·</span>
+            <span>Enter 1–10 marks; organizer finalizes results</span>
           </div>
         </div>
 
@@ -543,19 +450,12 @@ export function JudgePage() {
                     <th className="py-3.5 px-5">Roll No</th>
                     <th className="py-3.5 px-5">Name</th>
                     <th className="py-3.5 px-5">Give Score</th>
-                    <th className="py-3.5 px-5">Start Vote</th>
                     <th className="py-3.5 px-5 text-right">Score</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
                   {pagedParticipants.map((row) => {
                     const isDone = row.status === 'COMPLETED';
-                    const voteDisabled =
-                      isDone ||
-                      row.audienceSessionState !== 'NONE' ||
-                      Boolean(roster && !roster.eventConfig.audienceVotingEnabled);
-                    const completeDisabled = isDone || !row.canComplete;
-
                     return (
                       <tr key={row.performanceId} className="hover:bg-[#FAFAFC] transition-colors">
                         <td className="py-3.5 px-5 font-mono-tabular font-semibold text-[#1D1D1F] whitespace-nowrap">
@@ -569,8 +469,8 @@ export function JudgePage() {
                             <div>
                               <p className="font-semibold text-[#1D1D1F]">{row.name}</p>
                               <p className="text-xs text-[#6E6E73]">
-                                {row.status === 'COMPLETED'
-                                  ? 'Completed'
+                                {isDone
+                                  ? 'Completed · Locked'
                                   : row.status === 'IN_PROGRESS'
                                     ? 'Judging in progress'
                                     : 'Registered'}
@@ -600,78 +500,17 @@ export function JudgePage() {
                                 : 'Give Score'}
                           </button>
                         </td>
-                        <td className="py-3.5 px-5">
-                          <button
-                            type="button"
-                            disabled={voteDisabled}
-                            onClick={() => void handleStartVote(row)}
-                            className={`min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap ${
-                              voteDisabled
-                                ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
-                                : 'bg-[#D92B2B] border-[#D92B2B] text-white hover:bg-[#B91C1C] cursor-pointer'
-                            }`}
-                          >
-                            {row.audienceSessionState === 'ACTIVE' && row.audienceSessionEndsAtMs ? (
-                              <SharedCountdown endsAtMs={row.audienceSessionEndsAtMs} compact />
-                            ) : isDone ? (
-                              row.audienceSessionState === 'USED' ? (
-                                'Vote Done'
-                              ) : (
-                                'Voting Closed'
-                              )
-                            ) : row.audienceSessionState === 'USED' ? (
-                              'Vote Done'
-                            ) : submittingActionId === `vote:${row.performanceId}` ? (
-                              'Starting...'
-                            ) : (
-                              <>
-                                <Vote className="size-3.5" />
-                                Start Vote
-                              </>
-                            )}
-                          </button>
-                        </td>
-                        <td className="py-3.5 px-5 text-right">
-                          <div className="inline-flex items-center justify-end gap-3">
+                        <td className="py-3.5 px-5 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center justify-end gap-2.5">
                             <span className="font-mono-tabular font-bold text-[#1D1D1F]">
-                              {row.status === 'COMPLETED'
+                              {isDone
                                 ? `${formatScoreTwoDecimals(row.finalScore)} / 10`
                                 : '0.00'}
                             </span>
-                            {isDone ? (
-                              <button
-                                type="button"
-                                disabled
-                                className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold border bg-emerald-50 border-emerald-200 text-emerald-700 cursor-not-allowed opacity-85 whitespace-nowrap"
-                              >
+                            {isDone && (
+                              <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#15803D]">
                                 <CheckCircle2 className="size-3.5" />
                                 Published
-                              </button>
-                            ) : row.myScore !== null ? (
-                              <button
-                                type="button"
-                                disabled={completeDisabled}
-                                title={
-                                  row.audienceSessionState === 'ACTIVE'
-                                    ? 'Disabled while 90-second audience voting is running'
-                                    : `Complete & publish final score for ${row.name}`
-                                }
-                                onClick={() => handleOpenCompleteConfirm(row)}
-                                className={`min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap ${
-                                  completeDisabled
-                                    ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
-                                    : 'bg-emerald-600 border-emerald-600 text-white hover:bg-emerald-700 cursor-pointer'
-                                }`}
-                              >
-                                {submittingActionId === `complete:${row.performanceId}`
-                                  ? 'Publishing...'
-                                  : row.audienceSessionState === 'ACTIVE'
-                                    ? 'Complete (Voting Live)'
-                                    : 'Complete'}
-                              </button>
-                            ) : (
-                              <span className="text-xs text-[#6E6E73] whitespace-nowrap">
-                                Enter mark first
                               </span>
                             )}
                           </div>
@@ -687,13 +526,6 @@ export function JudgePage() {
             <div className="md:hidden divide-y divide-slate-200">
               {pagedParticipants.map((row) => {
                 const isDone = row.status === 'COMPLETED';
-                const voteDisabled =
-                  isDone ||
-                  row.audienceSessionState !== 'NONE' ||
-                  Boolean(roster && !roster.eventConfig.audienceVotingEnabled);
-                const completeDisabled = isDone || !row.canComplete;
-                const showCompleteAction = isDone || row.myScore !== null;
-
                 return (
                   <div key={row.performanceId} className="p-4 space-y-3">
                     <div className="flex items-start justify-between gap-3">
@@ -703,8 +535,8 @@ export function JudgePage() {
                         </p>
                         <p className="font-semibold text-base text-[#1D1D1F]">{row.name}</p>
                         <p className="text-xs text-[#6E6E73]">
-                          {row.status === 'COMPLETED'
-                            ? 'Completed'
+                          {isDone
+                            ? 'Completed · Locked'
                             : row.status === 'IN_PROGRESS'
                               ? 'Judging in progress'
                               : 'Registered'}
@@ -713,73 +545,33 @@ export function JudgePage() {
                       <div className="text-right">
                         <p className="text-xs text-[#6E6E73]">Score</p>
                         <p className="font-mono-tabular text-base font-bold text-[#1D1D1F]">
-                          {row.status === 'COMPLETED'
+                          {isDone
                             ? `${formatScoreTwoDecimals(row.finalScore)} / 10`
                             : '0.00'}
                         </p>
                       </div>
                     </div>
 
-                    <div className={`grid gap-2 ${showCompleteAction ? 'grid-cols-3' : 'grid-cols-2'}`}>
-                      <button
-                        type="button"
-                        disabled={isDone}
-                        onClick={() => handleOpenScoreModal(row)}
-                        className={`min-h-[44px] px-2.5 py-2 rounded-xl text-xs font-semibold border transition-colors ${
-                          isDone
-                            ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
-                            : row.myScore !== null
-                              ? 'bg-[#282D78]/10 border-[#282D78]/25 text-[#282D78]'
-                              : 'bg-[#282D78] border-[#282D78] text-white'
-                        }`}
-                      >
-                        {isDone
-                          ? row.myScore !== null
-                            ? `Locked: ${row.myScore}`
-                            : 'Locked'
+                    <button
+                      type="button"
+                      disabled={isDone}
+                      onClick={() => handleOpenScoreModal(row)}
+                      className={`w-full min-h-[44px] px-3 py-2 rounded-xl text-xs font-semibold border transition-colors ${
+                        isDone
+                          ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
                           : row.myScore !== null
-                            ? `Mark: ${row.myScore}`
-                            : 'Give Score'}
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={voteDisabled}
-                        onClick={() => void handleStartVote(row)}
-                        className={`min-h-[44px] px-2.5 py-2 rounded-xl text-xs font-semibold border transition-colors ${
-                          voteDisabled
-                            ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
-                            : 'bg-[#D92B2B] border-[#D92B2B] text-white'
-                        }`}
-                      >
-                        {row.audienceSessionState === 'ACTIVE'
-                          ? 'Live'
-                          : isDone
-                            ? row.audienceSessionState === 'USED'
-                              ? 'Vote Done'
-                              : 'Closed'
-                            : row.audienceSessionState === 'USED'
-                              ? 'Vote Done'
-                              : 'Start Vote'}
-                      </button>
-
-                      {showCompleteAction && (
-                        <button
-                          type="button"
-                          disabled={completeDisabled}
-                          onClick={() => handleOpenCompleteConfirm(row)}
-                          className={`min-h-[44px] px-2.5 py-2 rounded-xl text-xs font-semibold border transition-colors ${
-                            isDone
-                              ? 'bg-emerald-50 border-emerald-200 text-emerald-700 opacity-85 cursor-not-allowed'
-                              : completeDisabled
-                                ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
-                                : 'bg-emerald-600 border-emerald-600 text-white'
-                          }`}
-                        >
-                          {isDone ? 'Published' : 'Complete'}
-                        </button>
-                      )}
-                    </div>
+                            ? 'bg-[#282D78]/10 border-[#282D78]/25 text-[#282D78]'
+                            : 'bg-[#282D78] border-[#282D78] text-white'
+                      }`}
+                    >
+                      {isDone
+                        ? row.myScore !== null
+                          ? `Locked: ${row.myScore}/10`
+                          : 'Score Locked'
+                        : row.myScore !== null
+                          ? `Update Mark (${row.myScore}/10)`
+                          : 'Give Score'}
+                    </button>
                   </div>
                 );
               })}
@@ -849,8 +641,8 @@ export function JudgePage() {
             </div>
 
             <p className="text-xs text-[#6E6E73] mb-4">
-              Select an integer mark from 1 to 10. Updating replaces your previous mark for this
-              participant until published.
+              Select an integer mark from 1 to 10. You can update your mark until the organizer
+              completes and locks this performance.
             </p>
 
             <div className="grid grid-cols-5 gap-2 mb-6">
@@ -883,98 +675,11 @@ export function JudgePage() {
               </button>
               <button
                 type="button"
-                disabled={submittingActionId === `score:${scoringTarget.performanceId}`}
+                disabled={savingScore}
                 onClick={() => void handleSaveScore()}
                 className="min-h-[44px] px-5 py-2 rounded-xl bg-[#282D78] hover:bg-[#1E2460] disabled:opacity-60 text-white text-sm font-semibold cursor-pointer"
               >
-                {submittingActionId === `score:${scoringTarget.performanceId}`
-                  ? 'Saving...'
-                  : `Save Mark (${selectedMark}/10)`}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-      {/* Complete & Lock Confirmation Modal */}
-      {confirmCompleteTarget && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="complete-confirm-title"
-          className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4"
-        >
-          <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-6 shadow-xl">
-            <div className="flex items-start justify-between gap-4 mb-4">
-              <div>
-                <p className="font-mono-tabular text-xs font-semibold text-emerald-700">
-                  {confirmCompleteTarget.rollNumber}
-                </p>
-                <h2
-                  id="complete-confirm-title"
-                  className="font-display text-lg font-bold text-[#1D1D1F]"
-                >
-                  Confirm & Complete Scoring
-                </h2>
-              </div>
-              <button
-                type="button"
-                disabled={submittingActionId === `complete:${confirmCompleteTarget.performanceId}`}
-                onClick={() => setConfirmCompleteTarget(null)}
-                aria-label="Close confirmation dialog"
-                className="p-2 rounded-lg text-[#6E6E73] hover:bg-[#F5F5F7] cursor-pointer"
-              >
-                <X className="size-4" />
-              </button>
-            </div>
-
-            <div className="space-y-3 text-sm text-[#1D1D1F] mb-6">
-              <p className="text-[#6E6E73] leading-relaxed">
-                Are you sure you want to finalize and publish the score for{' '}
-                <span className="font-semibold text-[#1D1D1F]">
-                  {confirmCompleteTarget.name}
-                </span>{' '}
-                (<span className="font-mono-tabular">{confirmCompleteTarget.rollNumber}</span>)?
-              </p>
-
-              <div className="rounded-xl bg-[#F5F5F7] border border-slate-200/80 p-3.5 text-xs space-y-1.5">
-                <p>
-                  <span className="font-semibold text-[#1D1D1F]">Your Mark:</span>{' '}
-                  <span className="font-mono-tabular font-semibold">
-                    {confirmCompleteTarget.myScore}/10
-                  </span>{' '}
-                  (final Judge score averages all judges&apos; marks)
-                </p>
-                <p className="text-[#6E6E73] leading-relaxed">
-                  {confirmCompleteTarget.audienceSessionState === 'USED'
-                    ? 'Audience voting has finished. Final Score = 80% Judge Mean + 20% Audience Mean.'
-                    : 'Audience voting has not been run. Completing now skips the poll, records 0.00 for Audience Score, and disables audience voting.'}
-                </p>
-              </div>
-
-              <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs text-amber-900 leading-relaxed">
-                Once confirmed, scores are permanently locked across all judges and cannot be edited
-                again.
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-3">
-              <button
-                type="button"
-                disabled={submittingActionId === `complete:${confirmCompleteTarget.performanceId}`}
-                onClick={() => setConfirmCompleteTarget(null)}
-                className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 text-sm font-medium text-[#1D1D1F] hover:bg-[#F5F5F7] cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={submittingActionId === `complete:${confirmCompleteTarget.performanceId}`}
-                onClick={() => void handleConfirmComplete()}
-                className="min-h-[44px] px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-sm font-semibold cursor-pointer"
-              >
-                {submittingActionId === `complete:${confirmCompleteTarget.performanceId}`
-                  ? 'Publishing...'
-                  : 'Confirm & Complete'}
+                {savingScore ? 'Saving...' : `Save Mark (${selectedMark}/10)`}
               </button>
             </div>
           </div>

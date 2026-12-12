@@ -269,6 +269,17 @@ export class MemoryDataStore implements DataStore {
     return out;
   }
 
+  async listAllJudgeScoresByPerformance(
+    performanceIds: string[],
+  ): Promise<Map<string, StoredJudgeScore[]>> {
+    const out = new Map<string, StoredJudgeScore[]>();
+    for (const pid of performanceIds) {
+      const scores = Array.from(this.judgeScores.get(pid)?.values() ?? []).map(clone);
+      out.set(pid, scores);
+    }
+    return out;
+  }
+
   async listVotingSessionsByIds(sessionIds: string[]): Promise<Map<string, StoredVotingSession>> {
     const out = new Map<string, StoredVotingSession>();
     for (const sid of sessionIds) {
@@ -288,5 +299,61 @@ export class MemoryDataStore implements DataStore {
 
   async listPublicLeaderboard(): Promise<StoredPublicLeaderboardEntry[]> {
     return Array.from(this.publicLeaderboard.values()).map(clone);
+  }
+
+  async deleteAllData(): Promise<{ deletedDocuments: number; deletedCollections: string[] }> {
+    const next = this.txQueue.then(async () => {
+      const deletedCollections: string[] = [];
+      let deletedDocuments = 0;
+
+      const countMap = (name: string, map: Map<unknown, unknown>) => {
+        if (map.size > 0) {
+          deletedDocuments += map.size;
+          deletedCollections.push(name);
+          map.clear();
+        }
+      };
+
+      countMap('users', this.users);
+      countMap('identityClaims', this.identityClaims);
+      countMap('eventConfig', this.eventConfigs);
+
+      if (this.eventStateCurrent !== null) {
+        deletedDocuments += 1;
+        deletedCollections.push('eventState');
+        this.eventStateCurrent = null;
+      }
+
+      let perfTreeCount = this.performances.size;
+      for (const scores of this.judgeScores.values()) perfTreeCount += scores.size;
+      for (const votes of this.audienceVotes.values()) perfTreeCount += votes.size;
+      for (const shards of this.voteShards.values()) perfTreeCount += shards.size;
+      if (perfTreeCount > 0) {
+        deletedDocuments += perfTreeCount;
+        deletedCollections.push('performances');
+      }
+      this.performances.clear();
+      this.judgeScores.clear();
+      this.audienceVotes.clear();
+      this.voteShards.clear();
+
+      countMap('votingSessions', this.votingSessions);
+      countMap('publicParticipants', this.publicParticipants);
+      countMap('publicLeaderboard', this.publicLeaderboard);
+
+      if (this.adminSecretConfig !== null) {
+        deletedDocuments += 1;
+        deletedCollections.push('adminConfig');
+        this.adminSecretConfig = null;
+      }
+
+      return {
+        deletedDocuments,
+        deletedCollections: deletedCollections.sort(),
+      };
+    });
+
+    this.txQueue = next.catch(() => undefined);
+    return next;
   }
 }

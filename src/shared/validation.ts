@@ -26,6 +26,10 @@ export const AdminSecretBodySchema = z.object({
   secret: z.string().min(1).max(256),
 });
 
+export const AdminDeleteAllBodySchema = z.object({
+  confirm: z.literal('DELETE_ALL_DATA'),
+});
+
 export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
 }

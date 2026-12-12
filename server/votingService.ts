@@ -12,8 +12,11 @@ import {
   VOTING_DURATION_SECONDS,
 } from '../src/shared/session';
 import type {
+  AdminDeleteAllDataResponse,
   AdminJudgeRecord,
   AdminJudgesResponse,
+  AdminPerformanceRow,
+  AdminPerformancesResponse,
   AdminStatusResponse,
   AdminVerifyJudgeResponse,
   ApiErrorCode,
@@ -209,9 +212,11 @@ export interface DataStore {
   getPerformance(performanceId: string): Promise<StoredPerformance | null>;
   listPerformancesByEvent(eventId: string): Promise<StoredPerformance[]>;
   listJudgeScoresForJudge(performanceIds: string[], judgeUid: string): Promise<Map<string, StoredJudgeScore>>;
+  listAllJudgeScoresByPerformance(performanceIds: string[]): Promise<Map<string, StoredJudgeScore[]>>;
   listVotingSessionsByIds(sessionIds: string[]): Promise<Map<string, StoredVotingSession>>;
   getAudienceVote(performanceId: string, audienceUid: string): Promise<StoredAudienceVote | null>;
   listPublicLeaderboard(): Promise<StoredPublicLeaderboardEntry[]>;
+  deleteAllData(): Promise<{ deletedDocuments: number; deletedCollections: string[] }>;
   nowMs(): number;
 }
 
@@ -635,20 +640,102 @@ export class VotingService {
     });
   }
 
+  async getAdminPerformances(): Promise<AdminPerformancesResponse> {
+    const serverNowMs = this.store.nowMs();
+    const config =
+      (await this.store.getEventConfig(DEFAULT_EVENT_ID)) ?? defaultEventConfig(DEFAULT_EVENT_ID);
+    const activeSession = await this.store.getEventStateCurrent();
+    const [performances, judges] = await Promise.all([
+      this.store.listPerformancesByEvent(DEFAULT_EVENT_ID),
+      this.store.listJudges(),
+    ]);
+
+    const verifiedJudgeUids = new Set(
+      judges.filter((j) => j.judgeVerified === true).map((j) => j.uid),
+    );
+    const perfIds = performances.map((p) => p.performanceId);
+    const sessionIds = performances
+      .map((p) => p.audienceSessionId)
+      .filter((id): id is string => Boolean(id));
+
+    const [allScoresMap, sessionsMap] = await Promise.all([
+      this.store.listAllJudgeScoresByPerformance(perfIds),
+      this.store.listVotingSessionsByIds(sessionIds),
+    ]);
+
+    const rows: AdminPerformanceRow[] = performances
+      .map((perf) => {
+        const rawScores = allScoresMap.get(perf.performanceId) ?? [];
+        const judgeScoreCount = rawScores.filter((s) => verifiedJudgeUids.has(s.judgeUid)).length;
+        const session = perf.audienceSessionId
+          ? sessionsMap.get(perf.audienceSessionId) ?? null
+          : null;
+
+        let audienceSessionState: 'NONE' | 'ACTIVE' | 'USED' = 'NONE';
+        let audienceSessionEndsAtMs: number | null = null;
+        if (session) {
+          audienceSessionEndsAtMs = session.endsAtMs;
+          audienceSessionState =
+            session.status === 'ACTIVE' && isSessionActive(session.endsAtMs, serverNowMs)
+              ? 'ACTIVE'
+              : 'USED';
+        }
+
+        const canComplete =
+          perf.status !== 'COMPLETED' && judgeScoreCount > 0 && audienceSessionState !== 'ACTIVE';
+
+        return {
+          performanceId: perf.performanceId,
+          participantUid: perf.participantUid,
+          rollNumber: perf.rollNumber,
+          name: perf.participantName,
+          status: perf.status,
+          judgeScoreCount,
+          audienceSessionId: perf.audienceSessionId,
+          audienceSessionState,
+          audienceSessionEndsAtMs,
+          canComplete,
+          finalScore: perf.status === 'COMPLETED' ? perf.finalScore : null,
+        };
+      })
+      .sort((a, b) => a.rollNumber.localeCompare(b.rollNumber));
+
+    return {
+      eventConfig: config,
+      activeSession,
+      performances: rows,
+      serverNowMs,
+    };
+  }
+
+  async startVotingByAdmin(performanceId: string): Promise<StartVotingResponse> {
+    return this.executeStartVoting('admin', performanceId, true);
+  }
+
   async startVoting(judgeUid: string, performanceId: string): Promise<StartVotingResponse> {
+    return this.executeStartVoting(judgeUid, performanceId, false);
+  }
+
+  private async executeStartVoting(
+    actorUid: string,
+    performanceId: string,
+    isAdmin: boolean,
+  ): Promise<StartVotingResponse> {
     const nowMs = this.store.nowMs();
 
     return this.store.runTransaction(async (tx) => {
-      const judge = await tx.getUser(judgeUid);
-      if (!judge || judge.role !== 'JUDGE') {
-        throw new AppError(403, 'FORBIDDEN_ROLE', 'Only approved Judges may start audience voting.');
-      }
-      if (judge.judgeVerified !== true) {
-        throw new AppError(
-          403,
-          'JUDGE_PENDING_APPROVAL',
-          'Your Judge account is awaiting manual organizer verification.',
-        );
+      if (!isAdmin) {
+        const judge = await tx.getUser(actorUid);
+        if (!judge || judge.role !== 'JUDGE') {
+          throw new AppError(403, 'FORBIDDEN_ROLE', 'Only approved Judges may start audience voting.');
+        }
+        if (judge.judgeVerified !== true) {
+          throw new AppError(
+            403,
+            'JUDGE_PENDING_APPROVAL',
+            'Your Judge account is awaiting organizer verification.',
+          );
+        }
       }
 
       const config = await this.loadValidatedEventConfig(tx);
@@ -684,7 +771,7 @@ export class VotingService {
           currentState.activeSessionId === existingSession.sessionId &&
           isSessionActive(existingSession.endsAtMs, nowMs)
         ) {
-          // Idempotent return: NEVER reset the 90s clock
+          // Idempotent return: NEVER reset the 3-minute clock
           return {
             sessionId: existingSession.sessionId,
             performanceId: existingSession.performanceId,
@@ -746,7 +833,7 @@ export class VotingService {
         participantUid: perf.participantUid,
         participantName: perf.participantName,
         rollNumber: perf.rollNumber,
-        startedByUid: judgeUid,
+        startedByUid: actorUid,
         startedAtMs,
         endsAtMs,
         status: 'ACTIVE',
@@ -788,23 +875,37 @@ export class VotingService {
     });
   }
 
+  async completePerformanceByAdmin(performanceId: string): Promise<CompletePerformanceResponse> {
+    return this.executeCompletePerformance('admin', performanceId, true);
+  }
+
   async completePerformance(
     judgeUid: string,
     performanceId: string,
   ): Promise<CompletePerformanceResponse> {
+    return this.executeCompletePerformance(judgeUid, performanceId, false);
+  }
+
+  private async executeCompletePerformance(
+    actorUid: string,
+    performanceId: string,
+    isAdmin: boolean,
+  ): Promise<CompletePerformanceResponse> {
     const nowMs = this.store.nowMs();
 
     return this.store.runTransaction(async (tx) => {
-      const judge = await tx.getUser(judgeUid);
-      if (!judge || judge.role !== 'JUDGE') {
-        throw new AppError(403, 'FORBIDDEN_ROLE', 'Only approved Judges may publish results.');
-      }
-      if (judge.judgeVerified !== true) {
-        throw new AppError(
-          403,
-          'JUDGE_PENDING_APPROVAL',
-          'Your Judge account is awaiting manual organizer verification.',
-        );
+      if (!isAdmin) {
+        const judge = await tx.getUser(actorUid);
+        if (!judge || judge.role !== 'JUDGE') {
+          throw new AppError(403, 'FORBIDDEN_ROLE', 'Only approved Judges may publish results.');
+        }
+        if (judge.judgeVerified !== true) {
+          throw new AppError(
+            403,
+            'JUDGE_PENDING_APPROVAL',
+            'Your Judge account is awaiting organizer verification.',
+          );
+        }
       }
 
       const config = await this.loadValidatedEventConfig(tx);
@@ -862,7 +963,7 @@ export class VotingService {
           throw new AppError(
             409,
             'VOTING_STILL_ACTIVE',
-            'Cannot finalize while the 90-second audience voting window is still active.',
+            'Cannot finalize while the 3-minute audience voting window is still active.',
           );
         }
       }
@@ -908,7 +1009,7 @@ export class VotingService {
         finalScore: calculated.finalScore,
         completedAtMs: nowMs,
         publishedAtMs: nowMs,
-        completedByUid: judgeUid,
+        completedByUid: actorUid,
       });
 
       await tx.setPublicLeaderboardEntry({
@@ -1047,7 +1148,7 @@ export class VotingService {
         throw new AppError(
           409,
           'VOTING_EXPIRED',
-          'The 90-second audience voting window has closed.',
+          'The 3-minute audience voting window has closed.',
         );
       }
 
@@ -1265,6 +1366,15 @@ export class VotingService {
         judgeVerified: updated.judgeVerified === true,
         createdAtMs: updated.createdAtMs,
       },
+    };
+  }
+
+  async deleteAllDataByAdmin(): Promise<AdminDeleteAllDataResponse> {
+    const result = await this.store.deleteAllData();
+    return {
+      deletedDocuments: result.deletedDocuments,
+      deletedCollections: result.deletedCollections,
+      clearedAtMs: this.store.nowMs(),
     };
   }
 }

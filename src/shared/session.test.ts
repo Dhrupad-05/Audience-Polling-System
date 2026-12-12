@@ -24,9 +24,10 @@ test('session is strictly active 1ms before deadline, expired at and after deadl
   assert.equal(computeRemainingMs(endsAt, endsAt + 5000), 0);
 });
 
-test('formatCountdownMmSs formats 90s cleanly', () => {
+test('formatCountdownMmSs formats 3-minute (180s) window cleanly', () => {
+  assert.equal(formatCountdownMmSs(180_000), '03:00');
+  assert.equal(formatCountdownMmSs(179_100), '03:00');
   assert.equal(formatCountdownMmSs(90_000), '01:30');
-  assert.equal(formatCountdownMmSs(89_100), '01:30');
   assert.equal(formatCountdownMmSs(1_000), '00:01');
   assert.equal(formatCountdownMmSs(0), '00:00');
 });

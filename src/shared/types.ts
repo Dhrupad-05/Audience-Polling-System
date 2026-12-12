@@ -212,3 +212,29 @@ export interface AdminVerifyJudgeResponse {
   judge: AdminJudgeRecord;
 }
 
+export interface AdminPerformanceRow {
+  performanceId: string;
+  participantUid: string;
+  rollNumber: string;
+  name: string;
+  status: PerformanceStatus;
+  judgeScoreCount: number;
+  audienceSessionId: string | null;
+  audienceSessionState: 'NONE' | 'ACTIVE' | 'USED';
+  audienceSessionEndsAtMs: number | null;
+  canComplete: boolean;
+  finalScore: number | null;
+}
+
+export interface AdminPerformancesResponse {
+  eventConfig: EventConfigSummary;
+  activeSession: EventStateCurrent | null;
+  performances: AdminPerformanceRow[];
+  serverNowMs: number;
+}
+
+export interface AdminDeleteAllDataResponse {
+  deletedDocuments: number;
+  deletedCollections: string[];
+  clearedAtMs: number;
+}

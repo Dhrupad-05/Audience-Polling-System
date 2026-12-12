@@ -1,6 +1,6 @@
 import type { PerformanceStatus } from './types';
 
-export const VOTING_DURATION_SECONDS = 90;
+export const VOTING_DURATION_SECONDS = 180;
 export const VOTING_DURATION_MS = VOTING_DURATION_SECONDS * 1000;
 
 /**

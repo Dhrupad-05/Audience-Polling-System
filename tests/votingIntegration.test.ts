@@ -125,9 +125,17 @@ async function createTestServer(options?: { getAdminSecret?: () => string | unde
   return { store, req, close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
 }
 
-test('Full end-to-end NSS SCSE voting, security, 90s timer, and privacy suite', async () => {
-  const { store, req, close } = await createTestServer();
+test('Full end-to-end NSS SCSE voting, security, 3-minute timer, Admin controls, and privacy suite', async () => {
+  const { store, req, close } = await createTestServer({
+    getAdminSecret: () => 'test-organizer-secret',
+  });
   try {
+    const adminLogin = await req('POST', '/api/admin/login', undefined, {
+      secret: 'test-organizer-secret',
+    });
+    assert.equal(adminLogin.status, 200);
+    const adminToken = adminLogin.json.data.token as string;
+
     // 1. Unauthenticated requests are rejected
     const unauth = await req('GET', '/api/me');
     assert.equal(unauth.status, 401);
@@ -205,13 +213,12 @@ test('Full end-to-end NSS SCSE voting, security, 90s timer, and privacy suite', 
     assert.deepEqual(codes, [200, 409]);
 
     await req('POST', '/api/auth/register-role', 'tok-aud-2', { requestedRole: 'AUDIENCE' });
-    // Same-role re-registration is idempotent
     const aud2Again = await req('POST', '/api/auth/register-role', 'tok-aud-2', {
       requestedRole: 'AUDIENCE',
     });
     assert.equal(aud2Again.status, 200);
 
-    // 6. Manually approve Judge 1 and Judge 2 (and test revoked judge exclusion)
+    // 6. Approve Judge 1 and Judge 2 (and test revoked judge exclusion)
     const j1User = store.users.get('judge_1')!;
     store.users.set('judge_1', { ...j1User, judgeVerified: true });
 
@@ -268,6 +275,33 @@ test('Full end-to-end NSS SCSE voting, security, 90s timer, and privacy suite', 
     assert.equal(revokedAttempt.status, 403);
     assert.equal(revokedAttempt.json.code, 'JUDGE_PENDING_APPROVAL');
 
+    // Judges CANNOT call start-voting or complete directly (restricted to Admin)
+    const judgeStartDenied = await req(
+      'POST',
+      `/api/judge/performances/${p1PerfId}/start-voting`,
+      'tok-judge-gmail',
+    );
+    assert.equal(judgeStartDenied.status, 403);
+    assert.equal(judgeStartDenied.json.code, 'FORBIDDEN_ROLE');
+
+    const judgeCompleteDenied = await req(
+      'POST',
+      `/api/judge/performances/${p1PerfId}/complete`,
+      'tok-judge-gmail',
+    );
+    assert.equal(judgeCompleteDenied.status, 403);
+    assert.equal(judgeCompleteDenied.json.code, 'FORBIDDEN_ROLE');
+
+    // Admin sees 2 verified judge marks (revoked judge excluded on list) without seeing raw scores
+    const adminListBeforeVote = await req('GET', '/api/admin/performances', adminToken);
+    assert.equal(adminListBeforeVote.status, 200);
+    const adminP1Row = adminListBeforeVote.json.data.performances.find(
+      (p: any) => p.performanceId === p1PerfId,
+    );
+    assert.equal(adminP1Row.judgeScoreCount, 2);
+    assert.equal(adminP1Row.canComplete, true);
+    assert.equal(adminP1Row.myScore, undefined);
+
     // Participant during IN_PROGRESS sees neutral status (no partial scores!)
     const p1InProgress = await req('GET', '/api/participant/my-result', 'tok-part-1');
     assert.equal(p1InProgress.status, 200);
@@ -275,22 +309,23 @@ test('Full end-to-end NSS SCSE voting, security, 90s timer, and privacy suite', 
     assert.equal(p1InProgress.json.data.finalScore, undefined);
     assert.equal(p1InProgress.json.data.judgeAverage, undefined);
 
-    // 8. Start 90-second shared voting session
+    // 8. Admin starts 3-minute (180s) shared voting session
     const startRes = await req(
       'POST',
-      `/api/judge/performances/${p1PerfId}/start-voting`,
-      'tok-judge-gmail',
+      `/api/admin/performances/${p1PerfId}/start-voting`,
+      adminToken,
     );
     assert.equal(startRes.status, 200);
     const { sessionId, startedAtMs, endsAtMs } = startRes.json.data;
     assert.equal(endsAtMs - startedAtMs, VOTING_DURATION_MS);
+    assert.equal(VOTING_DURATION_MS, 180_000);
 
     // Retrying Start Vote on same active participant returns exact same deadline
     store.advanceTime(15_000);
     const retryStart = await req(
       'POST',
-      `/api/judge/performances/${p1PerfId}/start-voting`,
-      'tok-judge-2',
+      `/api/admin/performances/${p1PerfId}/start-voting`,
+      adminToken,
     );
     assert.equal(retryStart.status, 200);
     assert.equal(retryStart.json.data.endsAtMs, endsAtMs);
@@ -298,23 +333,30 @@ test('Full end-to-end NSS SCSE voting, security, 90s timer, and privacy suite', 
     // Starting another participant while active fails with ACTIVE_SESSION_EXISTS
     const collision = await req(
       'POST',
-      `/api/judge/performances/${p2PerfId}/start-voting`,
-      'tok-judge-gmail',
+      `/api/admin/performances/${p2PerfId}/start-voting`,
+      adminToken,
     );
     assert.equal(collision.status, 409);
     assert.equal(collision.json.code, 'ACTIVE_SESSION_EXISTS');
 
-    // Cannot finalize while voting window is active
+    // Admin roster shows canComplete: false while live voting is running
+    const adminListDuringVote = await req('GET', '/api/admin/performances', adminToken);
+    const p1LiveRow = adminListDuringVote.json.data.performances.find(
+      (p: any) => p.performanceId === p1PerfId,
+    );
+    assert.equal(p1LiveRow.audienceSessionState, 'ACTIVE');
+    assert.equal(p1LiveRow.canComplete, false);
+
+    // Admin cannot finalize while voting window is active
     const earlyComplete = await req(
       'POST',
-      `/api/judge/performances/${p1PerfId}/complete`,
-      'tok-judge-gmail',
+      `/api/admin/performances/${p1PerfId}/complete`,
+      adminToken,
     );
     assert.equal(earlyComplete.status, 409);
     assert.equal(earlyComplete.json.code, 'VOTING_STILL_ACTIVE');
 
     // 9. Audience voting & concurrency
-    // Participant & Judge cannot audience-vote
     const partVote = await req('POST', '/api/audience/vote', 'tok-part-1', { sessionId, score: 10 });
     assert.equal(partVote.status, 403);
     const judgeVote = await req('POST', '/api/audience/vote', 'tok-judge-gmail', {
@@ -323,15 +365,12 @@ test('Full end-to-end NSS SCSE voting, security, 90s timer, and privacy suite', 
     });
     assert.equal(judgeVote.status, 403);
 
-    // Concurrent double vote from aud_1 -> 1 succeeds, 1 returns 409 ALREADY_VOTED
     const [v1, v2] = await Promise.all([
       req('POST', '/api/audience/vote', 'tok-aud-1', { sessionId, score: 7 }),
       req('POST', '/api/audience/vote', 'tok-aud-1', { sessionId, score: 10 }),
     ]);
     assert.deepEqual([v1.status, v2.status].sort(), [200, 409]);
 
-    // Advance to 1ms before deadline -> aud_2 vote succeeds (vote=9, audienceAvg=(7+9)/2=8.0)
-    // Wait: in concurrent v1/v2, whichever ran first wrote 7 or 10? Both could race; let's inspect exact stored vote so test is 100% deterministic!
     const aud1StoredScore = store.audienceVotes.get(p1PerfId)!.get('aud_1')!.score;
     store.setNow(endsAtMs - 1);
     const justInTime = await req('POST', '/api/audience/vote', 'tok-aud-2', {
@@ -358,17 +397,17 @@ test('Full end-to-end NSS SCSE voting, security, 90s timer, and privacy suite', 
 
     const restartSession = await req(
       'POST',
-      `/api/judge/performances/${p1PerfId}/start-voting`,
-      'tok-judge-gmail',
+      `/api/admin/performances/${p1PerfId}/start-voting`,
+      adminToken,
     );
     assert.equal(restartSession.status, 409);
     assert.equal(restartSession.json.code, 'SESSION_ALREADY_USED');
 
-    // 10. Finalize performance 1 -> exact 80/20 weighted score (judge avg 9.0, aud avg (aud1+9)/2)
+    // 10. Admin finalizes performance 1 -> exact 80/20 weighted score (judge avg 9.0, aud avg (aud1+9)/2)
     const complete1 = await req(
       'POST',
-      `/api/judge/performances/${p1PerfId}/complete`,
-      'tok-judge-gmail',
+      `/api/admin/performances/${p1PerfId}/complete`,
+      adminToken,
     );
     assert.equal(complete1.status, 200);
     const expectedAudAvg = (aud1StoredScore + 9) / 2;
@@ -378,8 +417,8 @@ test('Full end-to-end NSS SCSE voting, security, 90s timer, and privacy suite', 
     // Idempotent second completion returns same result
     const complete1Again = await req(
       'POST',
-      `/api/judge/performances/${p1PerfId}/complete`,
-      'tok-judge-2',
+      `/api/admin/performances/${p1PerfId}/complete`,
+      adminToken,
     );
     assert.equal(complete1Again.status, 200);
     assert.equal(complete1Again.json.data.alreadyCompleted, true);
@@ -403,14 +442,14 @@ test('Full end-to-end NSS SCSE voting, security, 90s timer, and privacy suite', 
     assert.equal(p1Done.json.data.judgeAverage, undefined);
     assert.equal(p1Done.json.data.audienceAverage, undefined);
 
-    // 11. Disable audience voting globally -> blocks Start Vote on p2, allows Complete with 0 audience avg
+    // 11. Disable audience voting globally -> blocks Admin Start Vote on p2, allows Admin Complete with 0 audience avg
     const cfg = store.eventConfigs.get(DEFAULT_EVENT_ID)!;
     store.eventConfigs.set(DEFAULT_EVENT_ID, { ...cfg, audienceVotingEnabled: false });
 
     const disabledStart = await req(
       'POST',
-      `/api/judge/performances/${p2PerfId}/start-voting`,
-      'tok-judge-gmail',
+      `/api/admin/performances/${p2PerfId}/start-voting`,
+      adminToken,
     );
     assert.equal(disabledStart.status, 409);
     assert.equal(disabledStart.json.code, 'AUDIENCE_VOTING_DISABLED');
@@ -418,8 +457,8 @@ test('Full end-to-end NSS SCSE voting, security, 90s timer, and privacy suite', 
     // Cannot complete p2 without any judge score
     const noScoreComplete = await req(
       'POST',
-      `/api/judge/performances/${p2PerfId}/complete`,
-      'tok-judge-gmail',
+      `/api/admin/performances/${p2PerfId}/complete`,
+      adminToken,
     );
     assert.equal(noScoreComplete.status, 409);
     assert.equal(noScoreComplete.json.code, 'NO_JUDGE_SCORES');
@@ -429,8 +468,8 @@ test('Full end-to-end NSS SCSE voting, security, 90s timer, and privacy suite', 
     await req('PUT', `/api/judge/performances/${p2PerfId}/score`, 'tok-judge-2', { score: 10 });
     const complete2 = await req(
       'POST',
-      `/api/judge/performances/${p2PerfId}/complete`,
-      'tok-judge-gmail',
+      `/api/admin/performances/${p2PerfId}/complete`,
+      adminToken,
     );
     assert.equal(complete2.status, 200);
     assert.ok(Math.abs(complete2.json.data.finalScore - 6.0) < 1e-9);
@@ -459,6 +498,8 @@ test('Hidden /admin secret gate, env override, judge listing, and automatic veri
     // 1. Unauthenticated admin routes are rejected
     const unauthJudges = await req('GET', '/api/admin/judges');
     assert.equal(unauthJudges.status, 401);
+    const unauthPerfs = await req('GET', '/api/admin/performances');
+    assert.equal(unauthPerfs.status, 401);
     const badBearer = await req('GET', '/api/admin/judges', 'forged.admin.token');
     assert.equal(badBearer.status, 401);
 
@@ -588,9 +629,16 @@ test('PERMISSION_DENIED returns 503 naming the active runtime service account an
   }
 });
 
-test('Faculty non-roll @kiit.ac.in judge registration, skip-voting complete with 0 audience score, and cross-judge lock', async () => {
-  const { store, req, close } = await createTestServer();
+test('Faculty non-roll @kiit.ac.in judge registration, Admin skip-voting complete with 0 audience score, and cross-judge lock', async () => {
+  const { store, req, close } = await createTestServer({
+    getAdminSecret: () => 'test-organizer-secret',
+  });
   try {
+    const adminLogin = await req('POST', '/api/admin/login', undefined, {
+      secret: 'test-organizer-secret',
+    });
+    const adminToken = adminLogin.json.data.token as string;
+
     // 1. Malformed email rejected; teacher non-roll @kiit.ac.in email & gmail accepted for JUDGE
     const badEmail = await req('POST', '/api/auth/register-role', 'tok-judge-bad-email', {
       requestedRole: 'JUDGE',
@@ -616,33 +664,50 @@ test('Faculty non-roll @kiit.ac.in judge registration, skip-voting complete with
     // Register participant
     await req('POST', '/api/auth/register-role', 'tok-part-1', { requestedRole: 'PARTICIPANT' });
 
-    // Before marks are entered, canComplete is false
-    const beforeScore = await req('GET', '/api/participants', 'tok-judge-faculty');
-    const perfRow0 = beforeScore.json.data.participants[0];
-    assert.equal(perfRow0.myScore, null);
-    assert.equal(perfRow0.canComplete, false);
-    const perfId = perfRow0.performanceId;
+    // Before marks are entered, Admin sees judgeScoreCount=0 and canComplete=false
+    const adminBefore = await req('GET', '/api/admin/performances', adminToken);
+    const adminRow0 = adminBefore.json.data.performances[0];
+    assert.equal(adminRow0.judgeScoreCount, 0);
+    assert.equal(adminRow0.canComplete, false);
+    const perfId = adminRow0.performanceId;
 
     // Faculty judge scores 9, Gmail judge scores 7 -> judge mean = 8.0
     await req('PUT', `/api/judge/performances/${perfId}/score`, 'tok-judge-faculty', { score: 9 });
     await req('PUT', `/api/judge/performances/${perfId}/score`, 'tok-judge-gmail', { score: 7 });
 
-    const afterScore = await req('GET', '/api/participants', 'tok-judge-faculty');
-    assert.equal(afterScore.json.data.participants[0].canComplete, true);
-    assert.equal(afterScore.json.data.participants[0].audienceSessionState, 'NONE');
+    const adminAfterScore = await req('GET', '/api/admin/performances', adminToken);
+    assert.equal(adminAfterScore.json.data.performances[0].judgeScoreCount, 2);
+    assert.equal(adminAfterScore.json.data.performances[0].canComplete, true);
+    assert.equal(adminAfterScore.json.data.performances[0].audienceSessionState, 'NONE');
+
+    // Judges cannot complete directly
+    const judgeCompleteDenied = await req(
+      'POST',
+      `/api/judge/performances/${perfId}/complete`,
+      'tok-judge-faculty',
+    );
+    assert.equal(judgeCompleteDenied.status, 403);
 
     const prevVersion = store.eventStateCurrent?.version ?? 0;
 
-    // Complete WITHOUT starting audience voting -> audienceScore = 0, final = 0.8 * 8.0 + 0 = 6.40
-    const completeRes = await req('POST', `/api/judge/performances/${perfId}/complete`, 'tok-judge-faculty');
+    // Admin completes WITHOUT starting audience voting -> audienceScore = 0, final = 0.8 * 8.0 + 0 = 6.40
+    const completeRes = await req(
+      'POST',
+      `/api/admin/performances/${perfId}/complete`,
+      adminToken,
+    );
     assert.equal(completeRes.status, 200);
     assert.ok(Math.abs(completeRes.json.data.finalScore - 6.4) < 1e-9);
 
-    // eventState/current version bumped so other Judge panels auto-refresh
+    // eventState/current version bumped so connected Judge panels auto-refresh and lock
     assert.ok((store.eventStateCurrent?.version ?? 0) > prevVersion);
 
     // Voting is now permanently disabled and scores are locked across ALL judges
-    const lateVote = await req('POST', `/api/judge/performances/${perfId}/start-voting`, 'tok-judge-gmail');
+    const lateVote = await req(
+      'POST',
+      `/api/admin/performances/${perfId}/start-voting`,
+      adminToken,
+    );
     assert.equal(lateVote.status, 409);
     assert.equal(lateVote.json.code, 'PERFORMANCE_COMPLETED');
 
@@ -662,3 +727,136 @@ test('Faculty non-roll @kiit.ac.in judge registration, skip-voting complete with
   }
 });
 
+test('Admin DELETE /api/admin/data requires auth and confirmation, then wipes every collection and allows clean re-testing', async () => {
+  const { store, req, close } = await createTestServer({
+    getAdminSecret: () => 'env-wipe-secret-2026',
+  });
+  try {
+    const adminLogin = await req('POST', '/api/admin/login', undefined, {
+      secret: 'env-wipe-secret-2026',
+    });
+    assert.equal(adminLogin.status, 200);
+    const adminToken = adminLogin.json.data.token as string;
+
+    // 1. Seed data across every collection & subcollection (users, claims, eventConfig, eventState,
+    // performances, judgeScores, audienceVotes, voteShards, votingSessions, publicParticipants,
+    // publicLeaderboard, and adminConfig)
+    await req('POST', '/api/auth/register-role', 'tok-judge-gmail', { requestedRole: 'JUDGE' });
+    await req('POST', '/api/auth/register-role', 'tok-part-1', { requestedRole: 'PARTICIPANT' });
+    await req('POST', '/api/auth/register-role', 'tok-aud-1', { requestedRole: 'AUDIENCE' });
+    await req('POST', '/api/admin/judges/judge_1/verify', adminToken);
+
+    const roster = await req('GET', '/api/participants', 'tok-judge-gmail');
+    const perfId = roster.json.data.participants[0].performanceId as string;
+
+    await req('PUT', `/api/judge/performances/${perfId}/score`, 'tok-judge-gmail', { score: 9 });
+    const startVote = await req(
+      'POST',
+      `/api/admin/performances/${perfId}/start-voting`,
+      adminToken,
+    );
+    const sessionId = startVote.json.data.sessionId as string;
+    await req('POST', '/api/audience/vote', 'tok-aud-1', { sessionId, score: 8 });
+    store.setNow(startVote.json.data.endsAtMs);
+    await req('POST', `/api/admin/performances/${perfId}/complete`, adminToken);
+
+    // Also seed a fallback adminConfig doc to prove nothing is kept
+    store.adminSecretConfig = {
+      saltHex: 'aa',
+      hashHex: 'bb',
+      createdAtMs: store.nowMs(),
+      updatedAtMs: store.nowMs(),
+    };
+
+    assert.equal(store.users.size, 3);
+    assert.equal(store.identityClaims.size, 3);
+    assert.equal(store.performances.size, 1);
+    assert.equal(store.votingSessions.size, 1);
+    assert.equal(store.publicLeaderboard.size, 1);
+    assert.ok(store.adminSecretConfig !== null);
+
+    // 2. Reject unauthenticated or unconfirmed requests
+    const unauthDelete = await req('DELETE', '/api/admin/data', undefined, {
+      confirm: 'DELETE_ALL_DATA',
+    });
+    assert.equal(unauthDelete.status, 401);
+
+    const missingConfirm = await req('DELETE', '/api/admin/data', adminToken, {});
+    assert.equal(missingConfirm.status, 400);
+    assert.equal(missingConfirm.json.code, 'INVALID_REQUEST');
+
+    const wrongConfirm = await req('DELETE', '/api/admin/data', adminToken, {
+      confirm: 'WRONG',
+    });
+    assert.equal(wrongConfirm.status, 400);
+
+    // Verify nothing was deleted by rejected attempts
+    assert.equal(store.users.size, 3);
+
+    // 3. Confirmed admin delete wipes every single collection and subcollection
+    const deleteRes = await req('DELETE', '/api/admin/data', adminToken, {
+      confirm: 'DELETE_ALL_DATA',
+    });
+    assert.equal(deleteRes.status, 200);
+    assert.ok(deleteRes.json.data.deletedDocuments > 10);
+    assert.deepEqual(deleteRes.json.data.deletedCollections, [
+      'adminConfig',
+      'eventConfig',
+      'eventState',
+      'identityClaims',
+      'performances',
+      'publicLeaderboard',
+      'publicParticipants',
+      'users',
+      'votingSessions',
+    ]);
+
+    assert.equal(store.users.size, 0);
+    assert.equal(store.identityClaims.size, 0);
+    assert.equal(store.eventConfigs.size, 0);
+    assert.equal(store.eventStateCurrent, null);
+    assert.equal(store.performances.size, 0);
+    assert.equal(store.judgeScores.size, 0);
+    assert.equal(store.audienceVotes.size, 0);
+    assert.equal(store.voteShards.size, 0);
+    assert.equal(store.votingSessions.size, 0);
+    assert.equal(store.publicParticipants.size, 0);
+    assert.equal(store.publicLeaderboard.size, 0);
+    assert.equal(store.adminSecretConfig, null);
+
+    // 4. All read endpoints reflect a completely clean database
+    const lbAfter = await req('GET', '/api/leaderboard');
+    assert.equal(lbAfter.status, 200);
+    assert.equal(lbAfter.json.data.entries.length, 0);
+
+    const judgesAfter = await req('GET', '/api/admin/judges', adminToken);
+    assert.equal(judgesAfter.status, 200);
+    assert.equal(judgesAfter.json.data.judges.length, 0);
+
+    const perfsAfter = await req('GET', '/api/admin/performances', adminToken);
+    assert.equal(perfsAfter.status, 200);
+    assert.equal(perfsAfter.json.data.performances.length, 0);
+
+    const meAfter = await req('GET', '/api/me', 'tok-part-1');
+    assert.equal(meAfter.status, 200);
+    assert.equal(meAfter.json.data.registered, false);
+
+    // 5. Previously registered user can re-register cleanly (even under a different role!)
+    const reReg = await req('POST', '/api/auth/register-role', 'tok-part-1', {
+      requestedRole: 'AUDIENCE',
+    });
+    assert.equal(reReg.status, 200);
+    assert.equal(reReg.json.data.profile.role, 'AUDIENCE');
+
+    // 6. Calling delete-all again on an empty database returns 0 safely
+    await req('DELETE', '/api/admin/data', adminToken, { confirm: 'DELETE_ALL_DATA' });
+    const emptyAgain = await req('DELETE', '/api/admin/data', adminToken, {
+      confirm: 'DELETE_ALL_DATA',
+    });
+    assert.equal(emptyAgain.status, 200);
+    assert.equal(emptyAgain.json.data.deletedDocuments, 0);
+    assert.deepEqual(emptyAgain.json.data.deletedCollections, []);
+  } finally {
+    await close();
+  }
+});

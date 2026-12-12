@@ -491,6 +491,34 @@ export class FirestoreDataStore implements DataStore {
     return result;
   }
 
+  async listAllJudgeScoresByPerformance(
+    performanceIds: string[],
+  ): Promise<Map<string, StoredJudgeScore[]>> {
+    const result = new Map<string, StoredJudgeScore[]>();
+    if (performanceIds.length === 0) return result;
+
+    await Promise.all(
+      performanceIds.map(async (pid) => {
+        const snap = await this.db
+          .collection('performances')
+          .doc(pid)
+          .collection('judgeScores')
+          .get();
+        const scores: StoredJudgeScore[] = snap.docs.map((doc) => {
+          const d = doc.data();
+          return {
+            judgeUid: String(d.judgeUid),
+            score: Number(d.score),
+            submittedAtMs: tsToMs(d.submittedAt),
+            updatedAtMs: tsToMs(d.updatedAt),
+          };
+        });
+        result.set(pid, scores);
+      }),
+    );
+    return result;
+  }
+
   async listVotingSessionsByIds(sessionIds: string[]): Promise<Map<string, StoredVotingSession>> {
     const result = new Map<string, StoredVotingSession>();
     if (sessionIds.length === 0) return result;
@@ -537,5 +565,70 @@ export class FirestoreDataStore implements DataStore {
         finalScore: typeof d.finalScore === 'number' ? d.finalScore : null,
       };
     });
+  }
+
+  async deleteAllData(): Promise<{ deletedDocuments: number; deletedCollections: string[] }> {
+    const knownRootCollections = [
+      'users',
+      'identityClaims',
+      'eventConfig',
+      'eventState',
+      'performances',
+      'votingSessions',
+      'publicParticipants',
+      'publicLeaderboard',
+      'adminConfig',
+    ];
+
+    const discoveredRefs = await this.db.listCollections();
+    const rootCollectionMap = new Map<string, FirebaseFirestore.CollectionReference>();
+    for (const ref of discoveredRefs) {
+      rootCollectionMap.set(ref.id, ref);
+    }
+    for (const name of knownRootCollections) {
+      if (!rootCollectionMap.has(name)) {
+        rootCollectionMap.set(name, this.db.collection(name));
+      }
+    }
+
+    const collectRefsInCollection = async (
+      colRef: FirebaseFirestore.CollectionReference,
+      out: FirebaseFirestore.DocumentReference[],
+    ): Promise<void> => {
+      const docRefs = await colRef.listDocuments();
+      for (const docRef of docRefs) {
+        const subcollections = await docRef.listCollections();
+        for (const subCol of subcollections) {
+          await collectRefsInCollection(subCol, out);
+        }
+        out.push(docRef);
+      }
+    };
+
+    const deletedCollections: string[] = [];
+    const allRefsToDelete: FirebaseFirestore.DocumentReference[] = [];
+
+    for (const [collectionId, colRef] of rootCollectionMap.entries()) {
+      const startLen = allRefsToDelete.length;
+      await collectRefsInCollection(colRef, allRefsToDelete);
+      if (allRefsToDelete.length > startLen) {
+        deletedCollections.push(collectionId);
+      }
+    }
+
+    const BATCH_LIMIT = 400;
+    for (let i = 0; i < allRefsToDelete.length; i += BATCH_LIMIT) {
+      const chunk = allRefsToDelete.slice(i, i + BATCH_LIMIT);
+      const batch = this.db.batch();
+      for (const ref of chunk) {
+        batch.delete(ref);
+      }
+      await batch.commit();
+    }
+
+    return {
+      deletedDocuments: allRefsToDelete.length,
+      deletedCollections: deletedCollections.sort(),
+    };
   }
 }

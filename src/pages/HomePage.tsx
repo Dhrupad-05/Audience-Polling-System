@@ -7,7 +7,7 @@ const PANELS = [
     to: '/judge',
     title: 'Judge Panel',
     description:
-      'Sign in with Google to register as a Judge, submit 1–10 scores, launch 90-second audience voting, and publish final results.',
+      'Sign in with Google to register as a Judge, enter your 1–10 participant scores, and view published final standings once locked.',
     cta: 'Open Judge Panel',
     icon: Gavel,
     accent: 'text-[#282D78]',
@@ -17,7 +17,7 @@ const PANELS = [
     to: '/audience',
     title: 'Audience Panel',
     description:
-      'Receive real-time alerts when a participant performs and submit your single verified 1–10 vote during the 90-second window.',
+      'Receive real-time alerts when a participant performs and submit your single verified 1–10 vote during the 3-minute window.',
     cta: 'Open Audience Panel',
     icon: Users,
     accent: 'text-[#D92B2B]',

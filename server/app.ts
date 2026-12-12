@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import type { ApiErrorBody } from '../src/shared/types';
 import {
+  AdminDeleteAllBodySchema,
   AdminSecretBodySchema,
   AudienceVoteBodySchema,
   JudgeScoreBodySchema,
@@ -214,42 +215,28 @@ export function createApiRouter(deps: {
   router.post(
     '/judge/performances/:performanceId/start-voting',
     requireAuth,
-    async (req, res, next) => {
-      try {
-        const authReq = req as AuthenticatedRequest;
-        const idCheck = SafeIdSchema.safeParse(req.params.performanceId);
-        if (!idCheck.success) {
-          throw new AppError(400, 'INVALID_REQUEST', 'Invalid performance identifier.');
-        }
-        const data = await deps.votingService.startVoting(
-          authReq.authIdentity!.uid,
-          idCheck.data,
-        );
-        res.json({ ok: true, data, serverNowMs: data.serverNowMs });
-      } catch (err) {
-        next(err);
-      }
+    (_req, _res, next) => {
+      next(
+        new AppError(
+          403,
+          'FORBIDDEN_ROLE',
+          'Only the Organizer Admin may start audience voting or complete scoring.',
+        ),
+      );
     },
   );
 
   router.post(
     '/judge/performances/:performanceId/complete',
     requireAuth,
-    async (req, res, next) => {
-      try {
-        const authReq = req as AuthenticatedRequest;
-        const idCheck = SafeIdSchema.safeParse(req.params.performanceId);
-        if (!idCheck.success) {
-          throw new AppError(400, 'INVALID_REQUEST', 'Invalid performance identifier.');
-        }
-        const data = await deps.votingService.completePerformance(
-          authReq.authIdentity!.uid,
-          idCheck.data,
-        );
-        res.json({ ok: true, data, serverNowMs: Date.now() });
-      } catch (err) {
-        next(err);
-      }
+    (_req, _res, next) => {
+      next(
+        new AppError(
+          403,
+          'FORBIDDEN_ROLE',
+          'Only the Organizer Admin may start audience voting or complete scoring.',
+        ),
+      );
     },
   );
 
@@ -359,6 +346,66 @@ export function createApiRouter(deps: {
         throw new AppError(400, 'INVALID_REQUEST', 'Invalid judge identifier.');
       }
       const data = await deps.votingService.verifyJudgeByAdmin(idCheck.data);
+      res.json({ ok: true, data, serverNowMs: Date.now() });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/admin/performances', requireAdmin, async (_req, res, next) => {
+    try {
+      const data = await deps.votingService.getAdminPerformances();
+      res.json({ ok: true, data, serverNowMs: data.serverNowMs });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post(
+    '/admin/performances/:performanceId/start-voting',
+    requireAdmin,
+    async (req, res, next) => {
+      try {
+        const idCheck = SafeIdSchema.safeParse(req.params.performanceId);
+        if (!idCheck.success) {
+          throw new AppError(400, 'INVALID_REQUEST', 'Invalid performance identifier.');
+        }
+        const data = await deps.votingService.startVotingByAdmin(idCheck.data);
+        res.json({ ok: true, data, serverNowMs: data.serverNowMs });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/admin/performances/:performanceId/complete',
+    requireAdmin,
+    async (req, res, next) => {
+      try {
+        const idCheck = SafeIdSchema.safeParse(req.params.performanceId);
+        if (!idCheck.success) {
+          throw new AppError(400, 'INVALID_REQUEST', 'Invalid performance identifier.');
+        }
+        const data = await deps.votingService.completePerformanceByAdmin(idCheck.data);
+        res.json({ ok: true, data, serverNowMs: Date.now() });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.delete('/admin/data', adminAuthRateLimit, requireAdmin, async (req, res, next) => {
+    try {
+      const parsed = AdminDeleteAllBodySchema.safeParse(req.body);
+      if (!parsed.success) {
+        throw new AppError(
+          400,
+          'INVALID_REQUEST',
+          'Explicit confirmation payload is required to delete all data.',
+        );
+      }
+      const data = await deps.votingService.deleteAllDataByAdmin();
       res.json({ ok: true, data, serverNowMs: Date.now() });
     } catch (err) {
       next(err);

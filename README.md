@@ -1,21 +1,21 @@
 # NSS SCSE KIIT University — Audience Voting & Participant Scoring Platform
 
-Full-stack real-time scoring and 90-second audience voting platform built for **National Service Scheme (NSS), School of Computer Science Engineering (SCSE), KIIT University**.
+Full-stack real-time scoring and 3-minute audience voting platform built for **National Service Scheme (NSS), School of Computer Science Engineering (SCSE), KIIT University**.
 
 ## Architecture Overview
 
 - **Frontend (`/`)**: React + TypeScript + Tailwind CSS + Firebase Web SDK (Google Sign-In & Firestore `onSnapshot` listeners) + client-side LRU cache with TTL (`src/utils/lruCache.ts`).
 - **Backend (`/api/*`)**: Express + TypeScript (`server.ts`) verifying Firebase ID tokens and executing atomic Firestore transactions via `firebase-admin`.
-- **Scoring Formula**: `Final Score = (0.80 × Judge Average) + (0.20 × Audience Average)` (with missing judge marks excluded and zero audience votes yielding `audienceAverage = 0`).
+- **Scoring Formula**: `Final Score = (0.80 × Judge Average) + (0.20 × Audience Average)` (with missing judge marks excluded and zero audience votes or skipped poll yielding `audienceAverage = 0`).
 
 ## Routes
 
 - `/` — Institutional landing page with Judge, Audience, Participant, and Leaderboard panels
-- `/judge` — Google sign-in, pending verification gate, and verified Judge Scoring Dashboard
-- `/audience` — `@kiit.ac.in` Google sign-in and real-time 90-second audience voting panel
+- `/judge` — Google sign-in, pending verification gate, and verified Judge Scoring Dashboard (1–10 scoring)
+- `/audience` — `@kiit.ac.in` Google sign-in and real-time 3-minute audience voting panel
 - `/participant` — `@kiit.ac.in` Google sign-in and personal result status (`REGISTERED`, `IN_PROGRESS`, or `Final Score: X.XX / 10`)
 - `/leaderboard` — Public searchable standings (`Roll No`, `Name`, `Score`)
-- `/admin` — Hidden direct-URL Organizer Panel (not linked in navigation) protected by `ADMIN_SECRET` to search and verify registered Judges in one click
+- `/admin` — Hidden direct-URL Organizer Panel (not linked in navigation) protected by `ADMIN_SECRET` with two tabs: **Judge Verification** and **Audience Voting & Completion** (start 3-minute audience vote & finalize/lock scores)
 
 ## Firebase & IAM Setup
 
@@ -46,7 +46,7 @@ Full-stack real-time scoring and 90-second audience voting platform built for **
 Auto-created on first registration with:
 - `isOpen: true`
 - `audienceVotingEnabled: true` (toggle to `false` in Firestore Console to disable audience polling; judges can still finalize with `audienceAverage = 0`)
-- `votingDurationSeconds: 90`
+- `votingDurationSeconds: 180`
 - `judgeWeight: 0.80`, `audienceWeight: 0.20`
 
 ## Testing & Verification
@@ -60,12 +60,12 @@ npm run lint
 npm run build
 ```
 
-### Multi-Session 90-Second Timer Verification
+### Multi-Session 3-Minute Timer Verification
 
 1. Open two separate browser windows signed in as two different `@kiit.ac.in` Audience accounts on `/audience`.
-2. Sign in as a verified Judge on `/judge` and click **Start Vote** for a participant.
-3. Confirm both Audience tabs immediately display the live notification banner, the same participant, and synchronized `01:30` countdown.
-4. Open a third Audience tab 20 seconds later and verify it shows `~01:10` (never resetting to `01:30`).
+2. Open `/admin`, unlock with the admin secret, switch to **Audience Voting & Completion**, and click **Start Vote** for a participant.
+3. Confirm both Audience tabs immediately display the live notification banner, the same participant, and synchronized `03:00` countdown.
+4. Open a third Audience tab 20 seconds later and verify it shows `~02:40` (never resetting to `03:00`).
 
 ## Pre-Event Rehearsal Checklist
 

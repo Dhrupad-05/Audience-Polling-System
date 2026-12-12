@@ -1,6 +1,8 @@
 import type {
   AdminAuthResponse,
+  AdminDeleteAllDataResponse,
   AdminJudgesResponse,
+  AdminPerformancesResponse,
   AdminStatusResponse,
   AdminVerifyJudgeResponse,
   ApiErrorBody,
@@ -71,7 +73,7 @@ async function getBearerToken(forceRefresh = false): Promise<string> {
 async function requestJson<T>(
   path: string,
   options: {
-    method?: 'GET' | 'POST' | 'PUT';
+    method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
     body?: unknown;
     requireAuth?: boolean;
     customBearerToken?: string;
@@ -193,33 +195,6 @@ export async function submitJudgeScore(
   return res;
 }
 
-export async function startAudienceVoting(performanceId: string): Promise<StartVotingResponse> {
-  const res = await requestJson<StartVotingResponse>(
-    `/api/judge/performances/${encodeURIComponent(performanceId)}/start-voting`,
-    {
-      method: 'POST',
-      requireAuth: true,
-    },
-  );
-  apiCache.invalidatePrefix('judge:');
-  apiCache.invalidatePrefix('audience:');
-  return res;
-}
-
-export async function completePerformance(
-  performanceId: string,
-): Promise<CompletePerformanceResponse> {
-  const res = await requestJson<CompletePerformanceResponse>(
-    `/api/judge/performances/${encodeURIComponent(performanceId)}/complete`,
-    {
-      method: 'POST',
-      requireAuth: true,
-    },
-  );
-  invalidateSessionCaches();
-  return res;
-}
-
 export async function fetchAudienceStatus(bypassCache = false): Promise<AudienceStatusResponse> {
   const uid = auth.currentUser?.uid ?? 'anon';
   return requestJson<AudienceStatusResponse>('/api/audience/status', {
@@ -305,4 +280,59 @@ export async function verifyAdminJudge(
       customBearerToken: adminToken,
     },
   );
+}
+
+export async function fetchAdminPerformances(
+  adminToken: string,
+): Promise<AdminPerformancesResponse> {
+  return requestJson<AdminPerformancesResponse>('/api/admin/performances', {
+    requireAuth: false,
+    customBearerToken: adminToken,
+  });
+}
+
+export async function startAdminAudienceVoting(
+  adminToken: string,
+  performanceId: string,
+): Promise<StartVotingResponse> {
+  const res = await requestJson<StartVotingResponse>(
+    `/api/admin/performances/${encodeURIComponent(performanceId)}/start-voting`,
+    {
+      method: 'POST',
+      requireAuth: false,
+      customBearerToken: adminToken,
+    },
+  );
+  apiCache.invalidatePrefix('judge:');
+  apiCache.invalidatePrefix('audience:');
+  return res;
+}
+
+export async function completeAdminPerformance(
+  adminToken: string,
+  performanceId: string,
+): Promise<CompletePerformanceResponse> {
+  const res = await requestJson<CompletePerformanceResponse>(
+    `/api/admin/performances/${encodeURIComponent(performanceId)}/complete`,
+    {
+      method: 'POST',
+      requireAuth: false,
+      customBearerToken: adminToken,
+    },
+  );
+  invalidateSessionCaches();
+  return res;
+}
+
+export async function deleteAllAdminData(
+  adminToken: string,
+): Promise<AdminDeleteAllDataResponse> {
+  const res = await requestJson<AdminDeleteAllDataResponse>('/api/admin/data', {
+    method: 'DELETE',
+    body: { confirm: 'DELETE_ALL_DATA' },
+    requireAuth: false,
+    customBearerToken: adminToken,
+  });
+  clearAllClientCaches();
+  return res;
 }
